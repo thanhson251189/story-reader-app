@@ -179,13 +179,36 @@ Future<void> openWebLink(BuildContext context, String raw) async {
 }
 
 Future<void> showPasteLinkDialog(BuildContext context) async {
-  final ctrl = TextEditingController();
   final url = await showDialog<String>(
     context: context,
-    builder: (ctx) => AlertDialog(
+    builder: (_) => const _PasteLinkDialog(),
+  );
+  if (url == null || !context.mounted) return;
+  await openPastedLink(context, url);
+}
+
+class _PasteLinkDialog extends StatefulWidget {
+  const _PasteLinkDialog();
+
+  @override
+  State<_PasteLinkDialog> createState() => _PasteLinkDialogState();
+}
+
+class _PasteLinkDialogState extends State<_PasteLinkDialog> {
+  final _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
       title: const Text('Dán link truyện hoặc chương'),
       content: TextField(
-        controller: ctrl,
+        controller: _ctrl,
         autofocus: true,
         keyboardType: TextInputType.url,
         autocorrect: false,
@@ -197,27 +220,24 @@ Future<void> showPasteLinkDialog(BuildContext context) async {
             icon: const Icon(Icons.content_paste),
             onPressed: () async {
               final data = await Clipboard.getData(Clipboard.kTextPlain);
-              if (data?.text != null) ctrl.text = data!.text!;
+              if (data?.text != null && mounted) _ctrl.text = data!.text!;
             },
           ),
         ),
-        onSubmitted: (v) => Navigator.pop(ctx, v),
+        onSubmitted: (v) => Navigator.pop(context, v),
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop(ctx),
+          onPressed: () => Navigator.pop(context),
           child: const Text('Huỷ'),
         ),
         FilledButton(
-          onPressed: () => Navigator.pop(ctx, ctrl.text),
+          onPressed: () => Navigator.pop(context, _ctrl.text),
           child: const Text('Mở'),
         ),
       ],
-    ),
-  );
-  ctrl.dispose();
-  if (url == null || !context.mounted) return;
-  await openPastedLink(context, url);
+    );
+  }
 }
 
 /// Chọn file EPUB/MOBI/FB2/TXT, nhập vào máy, rồi mở chương đầu.

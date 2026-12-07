@@ -335,7 +335,8 @@ class SourceRegistry {
     if (names.remove(domain) != null) {
       await db.setSetting('adapterNames', jsonEncode(names));
     }
-    await _setAdultDomain(domain, false);
+    // Giữ nguyên domain trong adultDomains để truyện đã lưu từ nguồn 18+ vẫn bị
+    // ẩn khi bật "Ẩn nguồn 18+", kể cả sau khi gỡ adapter.
     adapters.remove(domain);
   }
 

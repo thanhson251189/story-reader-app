@@ -121,11 +121,13 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
     final errs = <String>[];
     for (var i = 0; i < updates.length; i++) {
       final e = updates[i];
-      setState(() {
-        _busyId = e.id;
-        _allProgress =
-            'Đang cập nhật ${i + 1}/${updates.length}: ${_names[e.domain] ?? e.name}';
-      });
+      if (mounted) {
+        setState(() {
+          _busyId = e.id;
+          _allProgress =
+              'Đang cập nhật ${i + 1}/${updates.length}: ${_names[e.domain] ?? e.name}';
+        });
+      }
       try {
         await _registry.install(e);
         ok++;
@@ -167,11 +169,13 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
     final errs = <String>[];
     for (var i = 0; i < targets.length; i++) {
       final e = targets[i];
-      setState(() {
-        _busyId = e.id;
-        _allProgress =
-            'Đang cài ${i + 1}/${targets.length}: ${_names[e.domain] ?? e.name}';
-      });
+      if (mounted) {
+        setState(() {
+          _busyId = e.id;
+          _allProgress =
+              'Đang cài ${i + 1}/${targets.length}: ${_names[e.domain] ?? e.name}';
+        });
+      }
       try {
         await _registry.install(e);
         ok++;
@@ -291,34 +295,15 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
   }
 
   Future<void> _rename(SourceEntry e) async {
-    final ctrl = TextEditingController(
-      text: SourceRegistry.displayName(e, _names),
-    );
-    final ok = await showDialog<bool>(
+    final raw = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Đổi tên nguồn'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(labelText: 'Tên hiển thị'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Hủy'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Lưu'),
-          ),
-        ],
-      ),
+      builder: (_) =>
+          _RenameSourceDialog(initial: SourceRegistry.displayName(e, _names)),
     );
-    final name = ctrl.text.trim();
-    ctrl.dispose();
-    if (ok != true || name.isEmpty || !mounted) return;
+    final name = raw?.trim() ?? '';
+    if (name.isEmpty || !mounted) return;
     await _registry.setName(e.domain, name);
+    if (!mounted) return;
     setState(() => _names[e.domain] = name);
   }
 
@@ -581,6 +566,48 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
           fontWeight: FontWeight.bold,
         ),
       ),
+    );
+  }
+}
+
+class _RenameSourceDialog extends StatefulWidget {
+  final String initial;
+  const _RenameSourceDialog({required this.initial});
+
+  @override
+  State<_RenameSourceDialog> createState() => _RenameSourceDialogState();
+}
+
+class _RenameSourceDialogState extends State<_RenameSourceDialog> {
+  late final TextEditingController _ctrl = TextEditingController(
+    text: widget.initial,
+  );
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Đổi tên nguồn'),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        decoration: const InputDecoration(labelText: 'Tên hiển thị'),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Hủy'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _ctrl.text),
+          child: const Text('Lưu'),
+        ),
+      ],
     );
   }
 }

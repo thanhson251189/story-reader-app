@@ -39,7 +39,10 @@ class WebFetcher {
   const sel = $sel;
   const remove = $remove;
   const lineMode = $lineMode;
-  const abs = h => (h && h !== '#') ? new URL(h, location.href).href : null;
+  const abs = h => {
+    if (!h || h === '#') return null;
+    try { return new URL(h, location.href).href; } catch(_) { return null; }
+  };
   const q = s => s ? document.querySelector(s) : null;
   const n = q(sel.nextLink), p = q(sel.prevLink);
   const t = q(sel.chapterTitle);
@@ -73,7 +76,10 @@ class WebFetcher {
     return '''
 (function(){
   const sel = $sel;
-  const abs = h => h ? new URL(h, location.href).href : null;
+  const abs = h => {
+    if (!h) return null;
+    try { return new URL(h, location.href).href; } catch(_) { return null; }
+  };
   const q = s => s ? document.querySelector(s) : null;
   const seen = {};
   const chapters = [];
@@ -101,7 +107,10 @@ class WebFetcher {
     return '''
 (function(){
   const sel = $sel;
-  const abs = h => h ? new URL(h, location.href).href : null;
+  const abs = h => {
+    if (!h) return null;
+    try { return new URL(h, location.href).href; } catch(_) { return null; }
+  };
   const seen = {};
   const results = [];
   document.querySelectorAll(sel.searchList || 'a').forEach(el => {
@@ -569,6 +578,22 @@ class WebFetcher {
     return [for (final n in nums) byNumber[n]!];
   }
 
+  static String? _safeResolve(
+    Uri base,
+    String? raw, {
+    bool stripFragment = false,
+  }) {
+    final t = raw?.trim();
+    if (t == null || t.isEmpty) return null;
+    try {
+      var u = base.resolve(t);
+      if (stripFragment) u = u.removeFragment();
+      return u.toString();
+    } catch (_) {
+      return null;
+    }
+  }
+
   static NovelInfo? novelFromApi(
     Map<String, dynamic> novel,
     List<ChapterRef> chapters,
@@ -579,9 +604,7 @@ class WebFetcher {
     final cover = novel['image_url'] as String?;
     return NovelInfo(
       title: title,
-      coverUrl: cover == null || cover.isEmpty
-          ? null
-          : base.resolve(cover).toString(),
+      coverUrl: _safeResolve(base, cover),
       chapters: chapters,
     );
   }
@@ -615,9 +638,7 @@ class WebFetcher {
     final coverSel = a.selectors['cover'];
     final coverEl = coverSel == null ? null : doc.querySelector(coverSel);
     final coverSrc = coverEl?.attributes['src'];
-    final cover = coverSrc == null || coverSrc.isEmpty
-        ? null
-        : base.resolve(coverSrc).toString();
+    final cover = _safeResolve(base, coverSrc);
     final maxPage = maxTocPage(doc, tpl, slug, base);
     final all = <ChapterRef>[...chapters];
     var complete = true;
@@ -683,10 +704,8 @@ class WebFetcher {
     final out = <ChapterRef>[];
     final seen = <String>{};
     for (final el in doc.querySelectorAll(sel)) {
-      final href = el.attributes['href'];
-      if (href == null || href.isEmpty) continue;
-      final u = base.resolve(href).toString();
-      if (!seen.add(u)) continue;
+      final u = _safeResolve(base, el.attributes['href']);
+      if (u == null || !seen.add(u)) continue;
       final title = el.text.trim().replaceAll(RegExp(r'\s+'), ' ');
       out.add(ChapterRef(title: title, url: u));
     }
@@ -707,9 +726,12 @@ class WebFetcher {
     final suffix = parts.length > 1 ? parts.last : '';
     var max = 1;
     for (final el in doc.querySelectorAll('a[href]')) {
-      final href = el.attributes['href'];
-      if (href == null) continue;
-      final abs = base.resolve(href).removeFragment().toString();
+      final abs = _safeResolve(
+        base,
+        el.attributes['href'],
+        stripFragment: true,
+      );
+      if (abs == null) continue;
       if (!abs.startsWith(prefix) || !abs.endsWith(suffix)) continue;
       if (abs.length <= prefix.length + suffix.length) continue;
       final n = int.tryParse(

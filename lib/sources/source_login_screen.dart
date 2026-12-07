@@ -51,13 +51,14 @@ class SourceLoginScreen extends StatefulWidget {
 class _SourceLoginScreenState extends State<SourceLoginScreen> {
   InAppWebViewController? _controller;
   bool _loading = true;
+  bool _loadedOnce = false;
   String? _loadError;
 
   @override
   Widget build(BuildContext context) {
     return PopScope(
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) return;
+        if (!didPop || !_loadedOnce || _loadError != null) return;
         final messenger = ScaffoldMessenger.maybeOf(context);
         messenger?.showSnackBar(
           SnackBar(content: Text('Đã lưu phiên đăng nhập ${widget.name}')),
@@ -91,13 +92,17 @@ class _SourceLoginScreenState extends State<SourceLoginScreen> {
               initialUrlRequest: URLRequest(url: WebUri(widget.url)),
               initialSettings: WebFetcher.settings,
               onWebViewCreated: (c) => _controller = c,
-              onLoadStop: (_, _) => setState(() {
-                _loading = false;
-                _loadError = null;
-              }),
+              onLoadStop: (_, _) {
+                if (!mounted) return;
+                setState(() {
+                  _loading = false;
+                  _loadedOnce = true;
+                  _loadError = null;
+                });
+              },
               onReceivedError: (controller, request, error) {
                 // Lỗi tài nguyên phụ (ảnh, script...) không coi là hỏng trang.
-                if (request.isForMainFrame != true) return;
+                if (request.isForMainFrame != true || !mounted) return;
                 setState(() {
                   _loading = false;
                   _loadError = error.description.toString();

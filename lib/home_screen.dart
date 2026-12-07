@@ -135,12 +135,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         fetcher: ref.read(webFetcherProvider),
         repo: ref.read(adapterRepoProvider),
       );
-      if (!res.ran || !mounted) return;
-      await db.setSetting(
-        LibraryChecker.lastCheckKey,
-        '${DateTime.now().millisecondsSinceEpoch}',
-      );
-      if (res.cancelled || !mounted) return;
+      if (!res.ran || res.cancelled || !mounted) return;
+      // Chỉ đánh dấu đã kiểm tra khi có ít nhất 1 truyện thành công hoặc không
+      // có lỗi — mất mạng toàn bộ thì lần mở sau vẫn tự thử lại.
+      if (res.succeeded > 0 || res.warns.isEmpty) {
+        await db.setSetting(
+          LibraryChecker.lastCheckKey,
+          '${DateTime.now().millisecondsSinceEpoch}',
+        );
+      }
+      if (!mounted) return;
       final messenger = ScaffoldMessenger.of(context);
       // Bật thông báo thì đẩy ra notification hệ thống; tắt (hoặc máy từ
       // chối) thì giữ snackbar như cũ để không mất tin.

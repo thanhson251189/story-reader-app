@@ -129,7 +129,7 @@ class _TocScreenState extends ConsumerState<TocScreen> {
   }
 
   Future<void> _load({bool force = false}) async {
-    if (force) {
+    if (force || _error != null) {
       setState(() {
         _loading = true;
         _error = null;
@@ -178,6 +178,7 @@ class _TocScreenState extends ConsumerState<TocScreen> {
         _cached = cached.map(TocScreen.normUrl).toSet();
         _opened = opened.map(TocScreen.normUrl).toSet();
         _loading = false;
+        _error = null;
         _numbers = [
           for (var i = 0; i < chapters.length; i++)
             WebFetcher.trailingNumber(chapters[i].url) ?? i + 1,
@@ -213,6 +214,7 @@ class _TocScreenState extends ConsumerState<TocScreen> {
         );
         return;
       }
+      var started = false;
       final ok = await StoryDownloader.start(
         db: ref.read(appDbProvider),
         fetcher: ref.read(webFetcherProvider),
@@ -220,9 +222,9 @@ class _TocScreenState extends ConsumerState<TocScreen> {
         storyUrl: widget.storyUrl,
         fromChapterUrl: widget.currentChapterUrl,
         maxCount: count < 0 ? null : count,
-      );
-      if (ok) {
-        if (mounted) {
+        onStarted: () {
+          started = true;
+          if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
@@ -232,10 +234,9 @@ class _TocScreenState extends ConsumerState<TocScreen> {
               ),
             ),
           );
-        }
-        return;
-      }
-      if (!mounted) return;
+        },
+      );
+      if (!mounted || ok || started) return;
       final msg = StoryDownloader.state.value?.message;
       if (msg != null) {
         ScaffoldMessenger.of(context)
@@ -396,33 +397,10 @@ class _TocScreenState extends ConsumerState<TocScreen> {
 
   Future<void> _jumpDialog() async {
     if (_chapters.isEmpty) return;
-    final ctrl = TextEditingController();
     final target = await showDialog<int>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Nhảy tới chương'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          keyboardType: TextInputType.number,
-          decoration: InputDecoration(
-            hintText: 'Nhập số thứ tự (1 – ${_chapters.length})',
-          ),
-          onSubmitted: (v) => Navigator.pop(ctx, int.tryParse(v.trim())),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Huỷ'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, int.tryParse(ctrl.text.trim())),
-            child: const Text('Đi tới'),
-          ),
-        ],
-      ),
+      builder: (_) => _JumpChapterDialog(total: _chapters.length),
     );
-    ctrl.dispose();
     if (target == null || !mounted || !_scroll.hasClients) return;
     // Tìm theo số chương hiển thị trước; không khớp thì dùng chỉ số thứ tự.
     var ci = _numbers.indexOf(target);
@@ -774,6 +752,51 @@ class _TocScreenState extends ConsumerState<TocScreen> {
                 ),
               ],
             ),
+    );
+  }
+}
+
+class _JumpChapterDialog extends StatefulWidget {
+  final int total;
+  const _JumpChapterDialog({required this.total});
+
+  @override
+  State<_JumpChapterDialog> createState() => _JumpChapterDialogState();
+}
+
+class _JumpChapterDialogState extends State<_JumpChapterDialog> {
+  final _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Nhảy tới chương'),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        keyboardType: TextInputType.number,
+        decoration: InputDecoration(
+          hintText: 'Nhập số thứ tự (1 – ${widget.total})',
+        ),
+        onSubmitted: (v) => Navigator.pop(context, int.tryParse(v.trim())),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Huỷ'),
+        ),
+        FilledButton(
+          onPressed: () =>
+              Navigator.pop(context, int.tryParse(_ctrl.text.trim())),
+          child: const Text('Đi tới'),
+        ),
+      ],
     );
   }
 }

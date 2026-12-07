@@ -37,6 +37,9 @@ class AppUpdater {
       'https://api.github.com/repos/thanhson251189/story-reader-app/releases/latest';
   static const _installerChannel = MethodChannel('story_reader/updater');
 
+  @visibleForTesting
+  static http.Client Function()? debugHttpClientFactory;
+
   /// Mở bảng chia sẻ của Android cho một file trong thư mục app được phép
   /// (cache/backup). File ngoài đường dẫn đó bị FileProvider từ chối.
   static Future<void> shareFile(String path) async {
@@ -238,6 +241,8 @@ class _UpdateDialogState extends State<_UpdateDialog>
   // Đã từng bấm "Cấp quyền": quay lại app sau khi bật quyền xong là TỰ TẢI
   // luôn như bước Cấp quyền đã hứa — không bắt bấm nút tải thêm lần nữa.
   bool _permRequested = false;
+  // Chỉ tự gọi lại _install() khi quay lại từ màn cấp quyền do thiếu quyền cài.
+  bool _waitingInstallPerm = false;
 
   @override
   void initState() {
@@ -253,7 +258,11 @@ class _UpdateDialogState extends State<_UpdateDialog>
     // tự cài luôn — người dùng không phải bấm Cài đặt thêm lần nữa.
     _checkInstallPermission().then((_) {
       if (!mounted) return;
-      if (_canInstall && _downloaded && _apkPath != null) {
+      if (_waitingInstallPerm &&
+          _canInstall &&
+          _downloaded &&
+          _apkPath != null) {
+        _waitingInstallPerm = false;
         _install();
       } else if (_permRequested &&
           _canInstall &&
@@ -351,7 +360,7 @@ class _UpdateDialogState extends State<_UpdateDialog>
       );
       await dir.create(recursive: true);
       final path = p.join(dir.path, 'story_reader_update.apk');
-      _client = http.Client();
+      _client = AppUpdater.debugHttpClientFactory?.call() ?? http.Client();
       var lastUi = 0;
       await AppUpdater.downloadApk(
         widget.update.url,
@@ -400,6 +409,7 @@ class _UpdateDialogState extends State<_UpdateDialog>
       );
       if (!mounted) return;
       if (ok == true) {
+        _waitingInstallPerm = false;
         // KHÔNG đóng dialog: giữ lại trạng thái 'đã mở trình cài' — nếu trình
         // cài hệ thống không hiện (file lỗi trên một số máy), người dùng bấm
         // Cài đặt để mở lại mà không phải tải lại cả file.
@@ -409,6 +419,7 @@ class _UpdateDialogState extends State<_UpdateDialog>
         });
       } else {
         // Native đã mở sẵn màn hình cấp quyền; giữ dialog để bấm lại.
+        _waitingInstallPerm = true;
         setState(() {
           _error =
               'Hãy cho phép Story Reader "Cài ứng dụng không rõ nguồn" '

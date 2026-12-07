@@ -114,17 +114,20 @@ class AppDb {
         final batch = db.batch();
         for (final r in rows) {
           last = r['rid'] as int;
-          batch.update(table, toValues(r), where: 'rowid = ?', whereArgs: [last]);
+          batch.update(
+            table,
+            toValues(r),
+            where: 'rowid = ?',
+            whereArgs: [last],
+          );
         }
         await batch.commit(noResult: true);
       }
     }
 
-    await fill(
-      'positions',
-      ['url'],
-      (r) => {'norm_url': normalizeChapterUrl(r['url'] as String)},
-    );
+    await fill('positions', [
+      'url',
+    ], (r) => {'norm_url': normalizeChapterUrl(r['url'] as String)});
     await fill('chapter_cache', ['url'], (r) {
       final url = r['url'] as String;
       return {
@@ -132,22 +135,18 @@ class AppDb {
         'norm_story': _normStoryOf(url),
       };
     });
-    await fill(
-      'library',
-      ['story_url'],
-      (r) => {'norm_story': normalizeChapterUrl(r['story_url'] as String)},
-    );
+    await fill('library', [
+      'story_url',
+    ], (r) => {'norm_story': normalizeChapterUrl(r['story_url'] as String)});
     await fill('toc', ['story_url', 'chapter_url'], (r) {
       return {
         'norm_url': normalizeChapterUrl(r['chapter_url'] as String),
         'norm_story': normalizeChapterUrl(r['story_url'] as String),
       };
     });
-    await fill(
-      'bookmarks',
-      ['story_url'],
-      (r) => {'norm_story': normalizeChapterUrl(r['story_url'] as String)},
-    );
+    await fill('bookmarks', [
+      'story_url',
+    ], (r) => {'norm_story': normalizeChapterUrl(r['story_url'] as String)});
   }
 
   Future<Database> get database async => _db ??= await openDatabase(
@@ -634,7 +633,12 @@ class AppDb {
     // mục lục hay thêm lại truyện đã có. Đọc trước để giữ lại.
     final old = await db.query(
       'library',
-      columns: ['latest_chapter_url', 'latest_chapter_title', 'cover_url'],
+      columns: [
+        'latest_chapter_url',
+        'latest_chapter_title',
+        'cover_url',
+        'last_chapter_url',
+      ],
       where: 'story_url = ?',
       whereArgs: [key],
       limit: 1,
@@ -644,7 +648,9 @@ class AppDb {
       'norm_story': normalizeChapterUrl(key),
       'title': title,
       'cover_url': coverUrl ?? (old.isEmpty ? null : old.first['cover_url']),
-      'last_chapter_url': lastChapterUrl,
+      'last_chapter_url':
+          lastChapterUrl ??
+          (old.isEmpty ? null : old.first['last_chapter_url']),
       if (old.isNotEmpty) ...{
         'latest_chapter_url': old.first['latest_chapter_url'],
         'latest_chapter_title': old.first['latest_chapter_title'],
@@ -718,6 +724,11 @@ class AppDb {
       );
       chapterUrls.addAll(rows.map((r) => r['chapter_url'] as String));
     }
+    // Xoá cache chương web (kể cả đã ghim) trước khi xoá TOC: bỏ sót thì
+    // người dùng không còn cách nào dọn dung lượng của truyện đã xoá.
+    if (!storyUrl.startsWith('book:')) {
+      await clearCachedChaptersForStory(storyUrl);
+    }
     final positions = await db.query('positions', columns: ['url', 'norm_url']);
     final tocNorms = {for (final c in chapterUrls) normalizeChapterUrl(c)};
     final keyNorms = {for (final k in keys) normalizeChapterUrl(k)};
@@ -730,7 +741,20 @@ class AppDb {
         await db.delete('positions', where: 'url = ?', whereArgs: [url]);
       }
     }
+    final lastUrl = await getSetting('lastUrl');
+    if (lastUrl != null && lastUrl.isNotEmpty) {
+      final lastNorm = normalizeChapterUrl(lastUrl);
+      final isDeletedStory =
+          tocNorms.contains(lastNorm) ||
+          keyNorms.any((k) => lastNorm == k || lastNorm.startsWith('$k/')) ||
+          keys.any((k) => k.startsWith('book:') && lastUrl.startsWith('$k:'));
+      if (isDeletedStory) {
+        await setSetting('lastUrl', '');
+        await setSetting('lastTitle', '');
+      }
+    }
     for (final key in keys) {
+      await setSetting('storyDlResume:$key', '');
       await db.delete('library', where: 'story_url = ?', whereArgs: [key]);
       await db.delete('toc', where: 'story_url = ?', whereArgs: [key]);
       await db.delete('bookmarks', where: 'story_url = ?', whereArgs: [key]);
@@ -835,9 +859,7 @@ class AppDb {
       where: 'norm_story = ?',
       whereArgs: [normalizeChapterUrl(storyUrl)],
     );
-    final merged = [
-      for (final r in rows) Map<String, dynamic>.from(r),
-    ];
+    final merged = [for (final r in rows) Map<String, dynamic>.from(r)];
     merged.sort((a, b) {
       final at = (a['created_at'] as int? ?? 0).compareTo(
         b['created_at'] as int? ?? 0,
@@ -1018,13 +1040,13 @@ class AppDb {
     if (raw == null || raw.isEmpty) return const [];
     try {
       final list = jsonDecode(raw) as List;
-      return [for (final e in list) ?_parseWordFix(e)];
+      return [for (final e in list) ?parseWordFix(e)];
     } catch (_) {
       return const [];
     }
   }
 
-  static WordFix? _parseWordFix(Object? e) {
+  static WordFix? parseWordFix(Object? e) {
     if (e is! List || e.length < 2 || e.length > 3) return null;
     if (e[0] is! String || e[1] is! String) return null;
     final from = e[0] as String;

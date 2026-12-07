@@ -286,6 +286,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   }
 
   bool _loading = true;
+  int _loadGen = 0;
   String? _error;
   String? _failedUrl;
   double _fontSize = 20;
@@ -440,9 +441,20 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
     }
     final pc = _player.chapter;
-    // Chỉ đi theo chương TTS khi đang phát; lúc pause, chapter cũ còn giữ lại
-    // và mọi notify (hẹn giờ tắt, đổi giọng...) không được kéo reader lùi chương.
-    if (_player.playing && pc != null && pc.url != _content?.url && !_loading) {
+    // Chỉ đi theo chương TTS khi đang phát CÙNG truyện; lúc pause hoặc đang
+    // đọc truyện khác, không được kéo màn đọc sang truyện của trình nghe.
+    final currentStory = _content != null
+        ? _storyUrlOf(_content!.url)
+        : (widget.storyUrl ?? storyUrlFromChapter(widget.url));
+    final playerStory = pc == null
+        ? null
+        : (_player.readingStoryUrl ?? storyUrlFromChapter(pc.url));
+    final sameStory = pc != null && sameChapterUrl(currentStory, playerStory);
+    if (_player.playing &&
+        pc != null &&
+        sameStory &&
+        pc.url != _content?.url &&
+        !_loading) {
       final old = _content;
       // Chương đổi dưới chân menu bôi đen: gỡ ngay, không để menu cũ neo vào
       // text của chương vừa kết thúc.
@@ -453,7 +465,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       }
       setState(() {
         _content = pc;
-        _contentRaw = pc;
+        _contentRaw = _player.rawChapter ?? pc;
         _paraKeys = List.generate(pc.paragraphs.length, (_) => GlobalKey());
         _flashPara = -1;
         _lastSpokenPara = -1;
@@ -504,12 +516,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       widget.storyUrl ?? storyUrlFromChapter(chapterUrl);
 
   Future<void> _load(String url, {bool useCache = true}) async {
+    final loadGen = ++_loadGen;
     // Chương sắp đổi: gỡ menu bôi đen trước — selection cũ neo vào text cũ,
     // không gỡ thì menu treo trên chương mới (SelectionArea unmount không
     // fire onSelectionChanged).
     _dismissSelection();
     if (_content != null && _scroll.hasClients) {
       await ref.read(appDbProvider).savePosition(_content!.url, _scroll.offset);
+      if (!mounted || loadGen != _loadGen) return;
     }
     // Mở chương khác khi đang nghe thì dừng nghe luôn — không tự động nghe
     // hộ chương vừa mở (muốn nghe chương này thì bấm Play). Mở lại đúng
@@ -517,6 +531,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     // khi nghe hết chương không đi qua đây nên không bị ảnh hưởng.
     if (_player.playing && _player.chapter?.url != url) {
       await _player.stop();
+      if (!mounted || loadGen != _loadGen) return;
     }
     setState(() {
       _loading = true;
@@ -592,7 +607,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       await db.touchLibrary(_storyUrlOf(url), url);
       unawaited(ref.read(chapterPrefetcherProvider).prefetch(cc.nextUrl));
       final saved = await db.getPosition(url);
-      if (!mounted) return;
+      if (!mounted || loadGen != _loadGen) return;
       setState(() {
         _content = fixed;
         _contentRaw = cc;
@@ -634,7 +649,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         );
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || loadGen != _loadGen) return;
       setState(() {
         _loading = false;
         _error = friendlyError(e, interactive: true);
@@ -1110,6 +1125,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       // từ đầu đoạn đó (resume() cũng theo semantics này cho nút media/headset).
       _player.start(
         c,
+        raw: _contentRaw,
         paraIndex: para,
         storyUrl: story,
         storyTitle: widget.storyTitle,
@@ -1423,36 +1439,36 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                               ? null
                               : () async {
                                   setV(() => busy = v['name']);
-                                  final ok = await _player.selectVoice(v);
-                                  onChange();
-                                  if (!ok) {
-                                    // Sheet có thể đã đóng trong lúc chờ
-                                    // engine đổi giọng — setV lúc đó là lỗi.
-                                    if (!ctx.mounted) return;
-                                    setV(() => busy = null);
-                                    if (mounted) {
+                                  try {
+                                    final ok = await _player.selectVoice(v);
+                                    onChange();
+                                    if (!ok) {
+                                      if (mounted) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                              const SnackBar(
+                                                content: Text(
+                                                  'Không đổi được giọng này',
+                                                ),
+                                              ),
+                                            );
+                                      }
+                                      return;
+                                    }
+                                    final file = await _player.previewVoice();
+                                    if (file == null && mounted) {
                                       ScaffoldMessenger.of(context)
                                           .showSnackBar(
                                             const SnackBar(
                                               content: Text(
-                                                'Không đổi được giọng này',
+                                                'Không tạo được âm thanh thử',
                                               ),
                                             ),
                                           );
                                     }
-                                    return;
-                                  }
-                                  final file = await _player.previewVoice();
-                                  if (!ctx.mounted) return;
-                                  setV(() => busy = null);
-                                  if (file == null && mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text(
-                                          'Không tạo được âm thanh thử',
-                                        ),
-                                      ),
-                                    );
+                                  } finally {
+                                    // Sheet có thể đã đóng trong lúc chờ engine.
+                                    if (ctx.mounted) setV(() => busy = null);
                                   }
                                 },
                         ),
@@ -1567,12 +1583,18 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                         ? null
                         : () async {
                             setSheet(() => previewing = true);
-                            final file = await _player.previewVoice();
-                            // Synth mất vài giây: sheet có thể đã đóng giữa
-                            // chừng — setSheet trên StatefulBuilder đã dispose
-                            // là lỗi (giống bug dialog đã sửa ở 1.0.35).
+                            String? file;
+                            try {
+                              file = await _player.previewVoice();
+                            } finally {
+                              // Synth mất vài giây: sheet có thể đã đóng giữa
+                              // chừng — setSheet trên StatefulBuilder đã dispose
+                              // là lỗi (giống bug dialog đã sửa ở 1.0.35).
+                              if (ctx.mounted) {
+                                setSheet(() => previewing = false);
+                              }
+                            }
                             if (!ctx.mounted) return;
-                            setSheet(() => previewing = false);
                             ScaffoldMessenger.of(ctx).showSnackBar(
                               SnackBar(
                                 content: Text(
@@ -2450,9 +2472,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       initialWrong: text,
       storyChoice: storyUrl,
     );
-    if (!ok || !mounted || raw == null) return;
+    if (!ok || !mounted || raw == null || _contentRaw != raw) return;
     final fixed = await db.fixWords(raw, storyUrl: storyUrl);
-    if (!mounted) return;
+    if (!mounted || _contentRaw != raw) return;
     setState(() {
       _content = fixed;
       _paraKeys = List.generate(fixed.paragraphs.length, (_) => GlobalKey());

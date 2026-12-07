@@ -65,6 +65,10 @@ class FakeTtsPlayer extends ChangeNotifier implements TtsPlayer {
   @override
   ChapterContent? chapter;
   @override
+  ChapterContent? rawChapter;
+  @override
+  String? get readingStoryUrl => null;
+  @override
   bool playing = false;
   @override
   bool loading = false;
@@ -80,6 +84,7 @@ class FakeTtsPlayer extends ChangeNotifier implements TtsPlayer {
   @override
   Future<void> start(
     ChapterContent c, {
+    ChapterContent? raw,
     int paraIndex = 0,
     String? storyUrl,
     String? storyTitle,

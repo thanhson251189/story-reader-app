@@ -711,4 +711,77 @@ void main() {
     expect(player.chapter?.url, c0.url);
     expect(player.playing, isTrue);
   });
+
+  test(
+    'bấm nextChapter lúc đang tải rồi closeSession không tự phát lại',
+    () async {
+      final c2 = ChapterContent(
+        url: chapterUrl(2),
+        title: 'Chương 2',
+        paragraphs: const ['Chương hai.'],
+      );
+      final c1 = ChapterContent(
+        url: chapterUrl(1),
+        title: 'Chương 1',
+        paragraphs: const ['Chương một.'],
+        nextUrl: c2.url,
+      );
+      db.cached[c2.url] = c2;
+      db.slowUrls.add(c2.url);
+      await player.start(c1);
+      await waitUntil(() => ja.players.any((p) => p.calls.contains('play')));
+
+      final jump = player.nextChapter();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await player.closeSession();
+      await jump;
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      expect(player.chapter, isNull);
+      expect(player.playing, isFalse);
+    },
+  );
+
+  test(
+    'skipNext rồi pause ngay không kẹt ở trạng thái đang tạo giọng',
+    () async {
+      await player.start(chapter());
+      await waitUntil(() => ja.players.any((p) => p.calls.contains('play')));
+
+      final skip = player.skipNext();
+      await player.pause();
+      await skip;
+
+      expect(player.playing, isFalse);
+      expect(player.synthesizing, isFalse);
+    },
+  );
+
+  test('cancelSleepTimer báo listener cập nhật giao diện', () async {
+    var notified = 0;
+    player.addListener(() => notified++);
+    player.setSleepTimer(15);
+    expect(player.sleepAt, isNotNull);
+    final before = notified;
+
+    player.cancelSleepTimer();
+    expect(player.sleepAt, isNull);
+    expect(notified, greaterThan(before));
+  });
+
+  test('nghe giữ rawChapter tách biệt với bản đã áp sửa từ', () async {
+    final raw = ChapterContent(
+      url: 'https://x.test/truyen/c-1',
+      title: 'Chương 1',
+      paragraphs: const ['A gặp A'],
+    );
+    final fixed = ChapterContent(
+      url: raw.url,
+      title: raw.title,
+      paragraphs: const ['AB gặp AB'],
+    );
+    await player.start(fixed, raw: raw, storyUrl: 'https://x.test/truyen');
+    expect(player.chapter?.paragraphs, ['AB gặp AB']);
+    expect(player.rawChapter?.paragraphs, ['A gặp A']);
+  });
 }

@@ -445,7 +445,7 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
       // các tab khác để HomeScreen xử lý.
       canPop: !widget.active,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
+        if (didPop || !widget.active) return;
         unawaited(handleBack());
       },
       child: Scaffold(

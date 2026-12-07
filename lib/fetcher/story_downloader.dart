@@ -43,8 +43,9 @@ class StoryDownloadState {
 class StoryDownloader {
   static final ValueNotifier<StoryDownloadState?> state = ValueNotifier(null);
   static bool _cancel = false;
+  static bool _starting = false;
 
-  static bool get running => state.value?.running == true;
+  static bool get running => _starting || state.value?.running == true;
 
   static void cancel() => _cancel = true;
 
@@ -64,56 +65,72 @@ class StoryDownloader {
     String? fromChapterUrl,
     int? maxCount,
     Duration gap = const Duration(seconds: 5),
+    VoidCallback? onStarted,
   }) async {
     if (running) return false;
-    final toc = await db.getToc(storyUrl);
-    if (toc.isEmpty) {
+    _starting = true;
+    late final List<ChapterRef> toc;
+    late final String title;
+    late final int startIdx;
+    late final int endIdx;
+    late final int totalCount;
+    late final bool isPartial;
+    try {
+      toc = await db.getToc(storyUrl);
+      if (toc.isEmpty) {
+        state.value = StoryDownloadState(
+          storyUrl: storyUrl,
+          title: '',
+          done: 0,
+          total: 0,
+          message: 'Chưa có mục lục. Mở mục lục một lần rồi tải lại.',
+        );
+        return false;
+      }
+      var foundTitle = '';
+      try {
+        final lib = await db.getLibrary();
+        for (final row in lib) {
+          if (sameChapterUrl(row['story_url'] as String?, storyUrl)) {
+            foundTitle = (row['title'] as String? ?? '').trim();
+            break;
+          }
+        }
+      } catch (_) {}
+      title = foundTitle;
+
+      isPartial = maxCount != null && maxCount > 0;
+      var sIdx = 0;
+      if (isPartial) {
+        if (fromChapterUrl != null) {
+          final cur = normalizeChapterUrl(fromChapterUrl);
+          final found = toc.indexWhere(
+            (c) => normalizeChapterUrl(c.url) == cur,
+          );
+          if (found >= 0) sIdx = found;
+        }
+      } else {
+        final resume =
+            int.tryParse(await db.getSetting(resumeKey(storyUrl)) ?? '') ?? 0;
+        sIdx = (resume >= 0 && resume < toc.length) ? resume : 0;
+      }
+      startIdx = sIdx;
+      endIdx = isPartial
+          ? (startIdx + maxCount).clamp(0, toc.length)
+          : toc.length;
+      totalCount = isPartial ? (endIdx - startIdx) : toc.length;
+
+      _cancel = false;
       state.value = StoryDownloadState(
         storyUrl: storyUrl,
-        title: '',
-        done: 0,
-        total: 0,
-        message: 'Chưa có mục lục. Mở mục lục một lần rồi tải lại.',
+        title: title,
+        done: isPartial ? 0 : startIdx,
+        total: totalCount,
       );
-      return false;
+    } finally {
+      _starting = false;
     }
-    String title = '';
-    try {
-      final lib = await db.getLibrary();
-      for (final row in lib) {
-        if (sameChapterUrl(row['story_url'] as String?, storyUrl)) {
-          title = (row['title'] as String? ?? '').trim();
-          break;
-        }
-      }
-    } catch (_) {}
-
-    final isPartial = maxCount != null && maxCount > 0;
-    var startIdx = 0;
-    if (isPartial) {
-      if (fromChapterUrl != null) {
-        final cur = normalizeChapterUrl(fromChapterUrl);
-        final found = toc.indexWhere((c) => normalizeChapterUrl(c.url) == cur);
-        if (found >= 0) startIdx = found;
-      }
-    } else {
-      final resume =
-          int.tryParse(await db.getSetting(resumeKey(storyUrl)) ?? '') ?? 0;
-      startIdx = (resume >= 0 && resume < toc.length) ? resume : 0;
-    }
-
-    final endIdx = isPartial
-        ? (startIdx + maxCount).clamp(0, toc.length)
-        : toc.length;
-    final totalCount = isPartial ? (endIdx - startIdx) : toc.length;
-
-    _cancel = false;
-    state.value = StoryDownloadState(
-      storyUrl: storyUrl,
-      title: title,
-      done: isPartial ? 0 : startIdx,
-      total: totalCount,
-    );
+    onStarted?.call();
 
     var i = startIdx;
     var covered = 0;

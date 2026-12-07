@@ -20,8 +20,10 @@ class AppNotifications {
 
   Future<void> init() async {
     if (_ready) return;
-    _ready = true;
-    if (!Platform.isAndroid) return;
+    if (!Platform.isAndroid) {
+      _ready = true;
+      return;
+    }
     try {
       await _plugin.initialize(
         settings: const InitializationSettings(
@@ -30,6 +32,7 @@ class AppNotifications {
           android: AndroidInitializationSettings('ic_notification'),
         ),
       );
+      _ready = true;
     } catch (e) {
       debugPrint('Không khởi tạo được thông báo: $e');
     }
@@ -55,7 +58,11 @@ class AppNotifications {
   }) async {
     if (!Platform.isAndroid) return false;
     await init();
+    if (!_ready) return false;
     try {
+      // Android 13+ nuốt im notification khi bị từ chối quyền: trả false để
+      // nơi gọi hiện SnackBar trong app thay vì im lặng hoàn toàn.
+      if (!await Permission.notification.isGranted) return false;
       final names = titles.where((t) => t.trim().isNotEmpty).toList();
       final head = names.take(3).join(', ');
       final body = names.length <= 3

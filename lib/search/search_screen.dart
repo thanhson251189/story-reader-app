@@ -67,6 +67,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   final Set<String> _collapsed = {};
   Map<String, String> _names = {};
   Set<String> _saved = {};
+  final Set<String> _saving = {};
   bool _hideAdult = false;
   bool _installingDefaults = false;
   Set<String> _adultDomains = {};
@@ -362,68 +363,84 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   /// Lưu ngay tên truyện đã có. Không chờ tải hết mục lục — tải chương đầu
   /// chạy sau, lỗi thì vẫn giữ truyện trong thư viện và nói rõ.
   Future<void> _save(SearchResult r, SourceAdapter a) async {
+    if (_saving.contains(r.url)) return;
     final db = ref.read(appDbProvider);
-    final title = r.title.trim().isEmpty ? 'Truyện đã lưu' : r.title.trim();
-    String? last;
-    try {
-      final toc = await db.getToc(r.url);
-      if (toc.isNotEmpty) last = toc.first.url;
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Không đọc được mục lục đã lưu: ${friendlyError(e)}'),
-          ),
-        );
-      }
-    }
-    try {
-      await db.upsertLibrary(
-        storyUrl: r.url,
-        title: title,
-        coverUrl: r.coverUrl,
-        lastChapterUrl: last,
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Không lưu được: ${friendlyError(e)}')),
-        );
-      }
+    if (_isSaved(r.url) || await db.isInLibrary(r.url)) {
+      if (!mounted) return;
+      setState(() => _saved.add(r.url));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Đã nằm trong thư viện')));
       return;
     }
-    if (!mounted) return;
-    setState(() => _saved.add(r.url));
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text('Đã lưu "$title" vào thư viện')));
-    if (last != null) return;
+    _saving.add(r.url);
     try {
-      final info = await ref.read(webFetcherProvider).fetchStory(r.url, a);
-      final wrote = await db.saveTocUnlessShorter(r.url, info);
-      final chapters = wrote ? info.chapters : await db.getToc(r.url);
-      if (chapters.isEmpty) {
+      final title = r.title.trim().isEmpty ? 'Truyện đã lưu' : r.title.trim();
+      String? last;
+      try {
+        final toc = await db.getToc(r.url);
+        if (toc.isNotEmpty) last = toc.first.url;
+      } catch (e) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
+            SnackBar(
               content: Text(
-                'Đã lưu tên truyện. Chưa lấy được chương đầu — mở truyện khi có mạng.',
+                'Không đọc được mục lục đã lưu: ${friendlyError(e)}',
               ),
             ),
           );
         }
+      }
+      try {
+        await db.upsertLibrary(
+          storyUrl: r.url,
+          title: title,
+          coverUrl: r.coverUrl,
+          lastChapterUrl: last,
+        );
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Không lưu được: ${friendlyError(e)}')),
+          );
+        }
         return;
       }
-      await db.touchLibrary(r.url, chapters.first.url);
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Đã lưu tên truyện. Chưa lấy được chương đầu: ${friendlyError(e)}',
+      if (!mounted) return;
+      setState(() => _saved.add(r.url));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Đã lưu "$title" vào thư viện')));
+      if (last != null) return;
+      try {
+        final info = await ref.read(webFetcherProvider).fetchStory(r.url, a);
+        final wrote = await db.saveTocUnlessShorter(r.url, info);
+        final chapters = wrote ? info.chapters : await db.getToc(r.url);
+        if (chapters.isEmpty) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Đã lưu tên truyện. Chưa lấy được chương đầu — mở truyện khi có mạng.',
+                ),
+              ),
+            );
+          }
+          return;
+        }
+        await db.touchLibrary(r.url, chapters.first.url);
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Đã lưu tên truyện. Chưa lấy được chương đầu: ${friendlyError(e)}',
+              ),
             ),
-          ),
-        );
+          );
+        }
       }
+    } finally {
+      _saving.remove(r.url);
     }
   }
 

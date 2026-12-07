@@ -10,6 +10,7 @@ class LibraryCheckResult {
   final int fresh;
   final List<String> warns;
   final bool cancelled;
+  final int succeeded;
 
   /// Tên các truyện vừa có chương mới — thông báo hệ thống cần tên, không chỉ
   /// con số.
@@ -23,6 +24,7 @@ class LibraryCheckResult {
     this.warns, {
     this.cancelled = false,
     this.ran = true,
+    this.succeeded = 0,
     this.freshTitles = const [],
   });
 }
@@ -95,6 +97,7 @@ class LibraryChecker {
           .where((i) => !(i['story_url'] as String? ?? '').startsWith('book:'))
           .toList();
       var fresh = 0;
+      var succeeded = 0;
       final freshTitles = <String>[];
       final warns = <String>[];
       for (var i = 0; i < targets.length; i++) {
@@ -104,6 +107,7 @@ class LibraryChecker {
             fresh,
             warns,
             cancelled: true,
+            succeeded: succeeded,
             freshTitles: freshTitles,
           );
         }
@@ -115,6 +119,7 @@ class LibraryChecker {
               fresh,
               warns,
               cancelled: true,
+              succeeded: succeeded,
               freshTitles: freshTitles,
             );
           }
@@ -149,6 +154,7 @@ class LibraryChecker {
               fresh,
               warns,
               cancelled: true,
+              succeeded: succeeded,
               freshTitles: freshTitles,
             );
           }
@@ -174,6 +180,7 @@ class LibraryChecker {
               prevLatest.isNotEmpty &&
               !sameChapterUrl(last.url, prevLatest);
           await db.setLatestChapter(storyUrl, last.url, last.title);
+          succeeded++;
           if (isNew) {
             fresh++;
             freshTitles.add(title);
@@ -183,7 +190,12 @@ class LibraryChecker {
         }
       }
       revision.value++;
-      return LibraryCheckResult(fresh, warns, freshTitles: freshTitles);
+      return LibraryCheckResult(
+        fresh,
+        warns,
+        succeeded: succeeded,
+        freshTitles: freshTitles,
+      );
     } finally {
       _running = false;
       _cancel = false;

@@ -63,8 +63,9 @@ class LocalBook {
 
   static List<LocalChapter> _htmlChapters(
     String htmlText,
-    List<(String, String?)> toc,
-  ) {
+    List<(String, String?)> toc, {
+    int chapterOffset = 0,
+  }) {
     final doc = hparser.parse(htmlText);
     for (final e in doc.querySelectorAll('script, style, head')) {
       e.remove();
@@ -80,9 +81,13 @@ class LocalBook {
       final id = all[i].id;
       if (id.isNotEmpty) byId.putIfAbsent(id, () => i);
     }
+    String? fileTitle;
     final marks = <(int, String)>[];
     for (final (t, a) in toc) {
-      if (a == null || a.isEmpty) continue;
+      if (a == null || a.isEmpty) {
+        if (fileTitle == null && t.isNotEmpty) fileTitle = t;
+        continue;
+      }
       final i = byId[a];
       if (i != null) marks.add((i, t));
     }
@@ -90,13 +95,14 @@ class LocalBook {
 
     final chapters = <LocalChapter>[];
     var cur = <String>[];
-    var title = '';
+    var title = fileTitle ?? '';
     var m = 0;
 
     void flush() {
       if (cur.isEmpty) return;
-      if (title.isEmpty && m < marks.length) return;
-      final t = title.isEmpty ? 'Phần ${chapters.length + 1}' : title;
+      final t = title.isEmpty
+          ? 'Phần ${chapterOffset + chapters.length + 1}'
+          : title;
       if (_titleKey(cur.first) == _titleKey(t)) cur.removeAt(0);
       if (cur.isNotEmpty) {
         chapters.add(
@@ -129,7 +135,10 @@ class LocalBook {
       final t = _clean(body.text);
       if (t.isNotEmpty) {
         return [
-          LocalChapter(title: title.isEmpty ? 'Phần 1' : title, paragraphs: t),
+          LocalChapter(
+            title: title.isEmpty ? 'Phần ${chapterOffset + 1}' : title,
+            paragraphs: t,
+          ),
         ];
       }
     }
@@ -285,8 +294,10 @@ class LocalBook {
       if (href == null || !seen.add(href)) continue;
       final file = html[href];
       if (file == null) continue;
+      final toc =
+          tocByFile[href] ?? tocByFile[Uri.decodeFull(href)] ?? const [];
       chapters.addAll(
-        _htmlChapters(file.Content ?? '', tocByFile[href] ?? const []),
+        _htmlChapters(file.Content ?? '', toc, chapterOffset: chapters.length),
       );
     }
 
@@ -354,6 +365,33 @@ class LocalBook {
     return Uint8List.fromList(out);
   }
 
+  /// Cắt các byte phụ cuối mỗi bản ghi MOBI (multibyte overlap, flags bit 1..15).
+  static Uint8List stripMobiTrailing(Uint8List raw, int flags) {
+    if (flags == 0 || raw.isEmpty) return raw;
+    var end = raw.length;
+    for (var bit = 1; bit < 16; bit++) {
+      if ((flags & (1 << bit)) == 0) continue;
+      if (end <= 0) return Uint8List(0);
+      var size = 0;
+      var shift = 0;
+      var pos = end - 1;
+      while (pos >= 0 && shift < 28) {
+        final v = raw[pos];
+        size |= (v & 0x7F) << shift;
+        shift += 7;
+        pos--;
+        if ((v & 0x80) != 0) break;
+      }
+      if (size <= 0 || size > end) break;
+      end -= size;
+    }
+    if ((flags & 1) != 0 && end > 0) {
+      final trail = (raw[end - 1] & 3) + 1;
+      end = trail >= end ? 0 : end - trail;
+    }
+    return end == raw.length ? raw : Uint8List.sublistView(raw, 0, end);
+  }
+
   static LocalBook mobi(Uint8List b, String fileName, String format) {
     if (b.length < 78) throw FormatException('File $format bị hỏng');
     final type = String.fromCharCodes(b.sublist(60, 68));
@@ -371,8 +409,14 @@ class LocalBook {
     }
     if (starts.length < 2) throw FormatException('File $format bị hỏng');
 
-    Uint8List record(int i) =>
-        b.sublist(starts[i], i + 1 < starts.length ? starts[i + 1] : b.length);
+    Uint8List record(int i) {
+      final start = starts[i];
+      final end = i + 1 < starts.length ? starts[i + 1] : b.length;
+      if (start < 0 || start > b.length || end < start || end > b.length) {
+        throw FormatException('File $format bị hỏng');
+      }
+      return b.sublist(start, end);
+    }
 
     final rec0 = record(0);
     if (rec0.length < 16) throw FormatException('File $format bị hỏng');
@@ -388,12 +432,16 @@ class LocalBook {
 
     var version = 0;
     var encoding = 0;
+    var extraFlags = 0;
     var fullName = '';
     if (rec0.length >= 16 + 4 &&
         String.fromCharCodes(rec0.sublist(16, 20)) == 'MOBI') {
       final headerLen = _u32(rec0, 20);
       encoding = _u32(rec0, 28);
       version = _u32(rec0, 36);
+      if (headerLen >= 228 && rec0.length >= 244) {
+        extraFlags = _u16(rec0, 242);
+      }
       final nameOff = _u32(rec0, 84);
       final nameLen = _u32(rec0, 88);
       if (nameOff > 0 && nameLen > 0 && nameOff + nameLen <= rec0.length) {
@@ -428,9 +476,9 @@ class LocalBook {
     }
 
     final out = BytesBuilder(copy: false);
-    final last = textRecs < recCount ? textRecs : recCount - 1;
+    final last = textRecs < starts.length ? textRecs : starts.length - 1;
     for (var i = 1; i <= last; i++) {
-      final raw = record(i);
+      final raw = stripMobiTrailing(record(i), extraFlags);
       out.add(compression == 1 ? raw : _palmDoc(raw));
     }
     var all = out.takeBytes();

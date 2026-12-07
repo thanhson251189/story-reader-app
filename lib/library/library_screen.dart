@@ -604,21 +604,23 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       );
       return;
     }
+    var started = false;
     final ok = await StoryDownloader.start(
       db: ref.read(appDbProvider),
       fetcher: ref.read(webFetcherProvider),
       adapters: ref.read(adapterRepoProvider),
       storyUrl: storyUrl,
+      onStarted: () {
+        started = true;
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Đang tải cả truyện. Tiến độ hiện ở đầu thư viện.'),
+          ),
+        );
+      },
     );
-    if (!mounted) return;
-    if (ok) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Đang tải cả truyện. Tiến độ hiện ở đầu thư viện.'),
-        ),
-      );
-      return;
-    }
+    if (!mounted || ok || started) return;
     final msg = StoryDownloader.state.value?.message;
     if (msg != null) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
@@ -704,6 +706,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       final dl = StoryDownloader.state.value;
       if (dl != null && dl.running && dl.storyUrl == storyUrl) {
         StoryDownloader.cancel();
+      }
+      final player = ref.read(ttsPlayerProvider);
+      final activeStory = player.readingStoryUrl;
+      final activeCh = player.chapter?.url;
+      final isPlayingDeleted =
+          (activeStory != null && sameChapterUrl(activeStory, storyUrl)) ||
+          (activeCh != null &&
+              storyUrl.startsWith('book:') &&
+              activeCh.startsWith('$storyUrl:'));
+      if (isPlayingDeleted) {
+        await player.closeSession();
       }
       await ref.read(appDbProvider).removeFromLibrary(storyUrl);
       final cover = item['cover_url'] as String?;

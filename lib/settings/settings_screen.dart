@@ -15,6 +15,7 @@ import '../background/new_chapter_worker.dart';
 import '../core/app_notifications.dart';
 import '../core/errors.dart';
 import '../core/providers.dart';
+import '../data/app_db.dart';
 import '../data/backup.dart';
 import '../sources/registry.dart';
 import '../sources/sources_screen.dart';
@@ -281,6 +282,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     return dest;
   }
 
+  Future<void> _syncNotifyAfterRestore(AppDb db) async {
+    try {
+      final enabled = (await db.getSetting('notifyNewChapters') ?? '0') == '1';
+      if (!enabled) {
+        await NewChapterScheduler.disable().catchError((_) {});
+        return;
+      }
+      if (await Permission.notification.isGranted) {
+        await NewChapterScheduler.enable();
+      } else {
+        // Máy mới chưa có quyền thông báo: tắt công tắc để không báo bật giả.
+        await db.setSetting('notifyNewChapters', '0');
+      }
+    } catch (_) {}
+  }
+
   Future<void> _restore() async {
     if (_busy) return;
     final ok = await showDialog<bool>(
@@ -326,6 +343,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       // Bản nguồn truyện đã cài nằm trong settings khôi phục; nạp luôn để
       // không phải mở lại app.
       await SourceRegistry.restoreInstalled(db, ref.read(adapterRepoProvider));
+      await ref.read(ttsPlayerProvider).reloadSettings().catchError((_) {});
+      await _syncNotifyAfterRestore(db);
       // Restore ghép cả settings vào DB (kể cả tuỳ chọn tự check) — nạp lại
       // để công tắc hiển thị đúng dữ liệu vừa khôi phục.
       await _load();

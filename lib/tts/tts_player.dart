@@ -34,6 +34,9 @@ class TtsPlayer extends ChangeNotifier {
   List<SpeakChunk> chunks = [];
   int _index = 0;
   ChapterContent? chapter;
+
+  /// Bản gốc của [chapter] trước khi áp sửa từ (dùng khi đang nghe mở Đổi từ).
+  ChapterContent? rawChapter;
   bool playing = false;
   bool loading = false;
   bool synthesizing = false;
@@ -67,6 +70,7 @@ class TtsPlayer extends ChangeNotifier {
   // stop() tăng _gen để cắt tiếng nhưng không tăng cờ này: nghe hết chương
   // rồi bấm dừng vẫn được nạp chương kế ở trạng thái dừng.
   int _navGen = 0;
+  String? _loadingUrl;
   Completer<void>? _resumeWait;
   Completer<void>? _chunkDone;
   Completer<void>? _synthIdle;
@@ -102,14 +106,20 @@ class TtsPlayer extends ChangeNotifier {
   int get remainingSleepMinutes =>
       sleepAt == null ? 0 : sleepAt!.difference(DateTime.now()).inMinutes + 1;
 
-  Future<void> init() async {
-    final langResult = await _tts.setLanguage('vi-VN');
-    await _tts.awaitSynthCompletion(true);
-    await _tts.setVolume(1.0);
+  Future<void> reloadSettings() async {
     rate = double.tryParse(await db.getSetting('ttsRate') ?? '') ?? 1.0;
     pitch = double.tryParse(await db.getSetting('ttsPitch') ?? '') ?? 1.0;
     keepScreenOn = (await db.getSetting('keepScreenOn') ?? '0') == '1';
     await _tts.setPitch(pitch);
+    await _restoreVoice();
+    _notify();
+  }
+
+  Future<void> init() async {
+    final langResult = await _tts.setLanguage('vi-VN');
+    await _tts.awaitSynthCompletion(true);
+    await _tts.setVolume(1.0);
+    await reloadSettings();
     await reloadVoices();
     await _restoreVoice();
     if (langResult != 1 && viVoices.isEmpty) {
@@ -218,12 +228,17 @@ class TtsPlayer extends ChangeNotifier {
         'Xin chào! Đây là giọng đọc thử. Chúc bạn nghe truyện vui vẻ.';
     final file = await _synth(sample, fileName: 'tts_preview.wav');
     if (file == null) return null;
-    await _preview.stop();
-    await _preview.setFilePath(file);
-    await _preview.setSpeed(rate);
-    unawaited(_preview.play());
-    debugPrint('TTS preview playing');
-    return file;
+    try {
+      await _preview.stop();
+      await _preview.setFilePath(file);
+      await _preview.setSpeed(rate);
+      unawaited(_preview.play());
+      debugPrint('TTS preview playing');
+      return file;
+    } catch (e) {
+      debugPrint('TTS preview play error: $e');
+      return null;
+    }
   }
 
   static List<SpeakChunk> chunkify(ChapterContent c) {
@@ -261,6 +276,7 @@ class TtsPlayer extends ChangeNotifier {
 
   Future<void> start(
     ChapterContent c, {
+    ChapterContent? raw,
     int paraIndex = 0,
     String? storyUrl,
     String? storyTitle,
@@ -275,6 +291,7 @@ class TtsPlayer extends ChangeNotifier {
     if (title != null && title.isNotEmpty) this.storyTitle = title;
     _gen++;
     _navGen++;
+    _loadingUrl = null;
     // start() là một lệnh phát mới từ nơi gọi — ý định chờ khi tải đã được
     // nơi đó biểu đạt trực tiếp, xoá cờ cũ để không còn ý định stale.
     _playAfterLoad = false;
@@ -289,6 +306,7 @@ class TtsPlayer extends ChangeNotifier {
     // không ghi đè chương người dùng vừa chọn.
     if (gen != _gen) return;
     chapter = c;
+    rawChapter = raw ?? c;
     chunks = chunkify(c);
     _index = 0;
     if (paraIndex > 0) {
@@ -313,41 +331,49 @@ class TtsPlayer extends ChangeNotifier {
     String? storyTitle,
     int paraIndex = 0,
   }) async {
-    if (storyUrl != null) {
-      if (!sameChapterUrl(storyUrl, _readingStoryUrl)) this.storyTitle = null;
-      _readingStoryUrl = storyUrl;
-    }
-    final title = storyTitle?.trim();
-    if (title != null && title.isNotEmpty) this.storyTitle = title;
+    final nav = ++_navGen;
     unawaited(_ensureNotificationPermission());
     try {
-      final c = await _loadChapter(url);
-      if (c == null) {
+      final loaded = await _loadChapter(url, storyUrlOverride: storyUrl);
+      if (nav != _navGen) return false;
+      if (loaded == null) {
         lastError =
             'Không tải được chương. Mở truyện bằng tay để xem chi tiết.';
         _notify();
         return false;
       }
+      final c = loaded.fixed;
+      var resolvedTitle = storyTitle?.trim();
       // Thẻ thư viện thường có sẵn tên truyện; nếu không, lấy từ dòng thư viện
       // để mini-player không hiện link thô.
-      if (this.storyTitle == null || this.storyTitle!.trim().isEmpty) {
+      if (resolvedTitle == null || resolvedTitle.isEmpty) {
         final story = storyUrl ?? storyUrlFromChapter(c.url);
         final lib = await db.getLibrary();
+        if (nav != _navGen) return false;
         for (final row in lib) {
           if (sameChapterUrl(row['story_url'] as String?, story)) {
             final t = (row['title'] as String?)?.trim();
             if (t != null && t.isNotEmpty) {
-              this.storyTitle = t;
+              resolvedTitle = t;
               break;
             }
           }
         }
       }
-      final t = this.storyTitle?.trim();
-      if (t != null && t.isNotEmpty) await db.setSetting('lastTitle', t);
-      await start(c, paraIndex: paraIndex, storyUrl: storyUrl, storyTitle: t);
+      if (resolvedTitle != null && resolvedTitle.isNotEmpty) {
+        await db.setSetting('lastTitle', resolvedTitle);
+      }
+      if (nav != _navGen) return false;
+      await start(
+        c,
+        raw: loaded.raw,
+        paraIndex: paraIndex,
+        storyUrl: storyUrl,
+        storyTitle: resolvedTitle,
+      );
       return true;
     } catch (e) {
+      if (nav != _navGen) return false;
       lastError = 'Không tải được chương: ${friendlyError(e)}';
       _notify();
       return false;
@@ -360,8 +386,10 @@ class TtsPlayer extends ChangeNotifier {
     // Chặn lượt "hết chương tự nạp chương kế" đang chạy: nếu không, nó nạp
     // xong sẽ gán lại chapter và mini-player hiện lại ngay sau khi đóng.
     _navGen++;
+    _loadingUrl = null;
     await stop();
     chapter = null;
+    rawChapter = null;
     chunks = [];
     _index = 0;
     _readingStoryUrl = null;
@@ -427,8 +455,14 @@ class TtsPlayer extends ChangeNotifier {
       synthesizing = false;
       await _waitResume(gen);
       if (gen != _gen) return;
-      await _audio.setFilePath(file);
-      await _audio.setSpeed(rate);
+      try {
+        await _audio.setFilePath(file);
+        await _audio.setSpeed(rate);
+      } catch (e) {
+        debugPrint('TTS audio load error: $e');
+        file = null;
+        continue;
+      }
       await _waitResume(gen);
       if (gen != _gen) return;
       _notify();
@@ -532,16 +566,18 @@ class TtsPlayer extends ChangeNotifier {
       return;
     }
     loading = true;
+    _loadingUrl = next;
     _notify();
     try {
-      final c = await _loadChapter(next);
+      final loaded = await _loadChapter(next);
       // Bấm chương trước/sau (hoặc phát một chương khác) trong lúc tải: lệnh
       // đó đã tăng _navGen. Không ghi chương tự chuyển đè lên chương vừa chọn,
       // và không tắt cờ loading của lệnh mới. stop() không tăng _navGen — dừng
       // nghe vẫn nạp chương kế ở trạng thái dừng.
       if (nav != _navGen) return;
       loading = false;
-      if (c == null) {
+      _loadingUrl = null;
+      if (loaded == null) {
         // Đường _jumpTo (bấm chương trước/sau trên thông báo) có báo lỗi thì
         // nghe hết chương cũng phải báo — dừng im lặng gây bối rối.
         lastError =
@@ -558,23 +594,28 @@ class TtsPlayer extends ChangeNotifier {
       // Trong lúc tải chương kế user có thể đã tạm dừng — nạp chương mới ở
       // trạng thái dừng, không tự bật lại tiếng.
       if (!playing && !wantPlay) {
-        chapter = c;
-        chunks = chunkify(c);
+        chapter = loaded.fixed;
+        rawChapter = loaded.raw;
+        chunks = chunkify(loaded.fixed);
         _index = 0;
         _notify();
         return;
       }
       if (nav != _navGen) return;
-      await start(c);
+      await start(loaded.fixed, raw: loaded.raw);
     } catch (e) {
       if (nav != _navGen) return;
       loading = false;
+      _loadingUrl = null;
       lastError = 'Không tải được chương kế: ${friendlyError(e)}';
       await stop();
     }
   }
 
-  Future<ChapterContent?> _loadChapter(String url) async {
+  Future<({ChapterContent raw, ChapterContent fixed})?> _loadChapter(
+    String url, {
+    String? storyUrlOverride,
+  }) async {
     var c = await db.getCachedChapter(url);
     if (c == null) {
       final adapter = adapters.forUrl(url);
@@ -593,22 +634,24 @@ class TtsPlayer extends ChangeNotifier {
     // Nghe TTS chạy sang chương kế (hết chương tự chuyển hoặc bấm chương
     // trước/sau trên thông báo) cũng là đang đọc: lưu vị trí đọc tiếp và
     // cập nhật dòng "đang đọc" trong thư viện, kể cả khi chương lấy từ cache.
+    final storyUrl = await _storyUrlForFix(url, override: storyUrlOverride);
     await db.setSetting('lastUrl', url);
-    await db.touchLibrary(storyUrlFromChapter(url), url);
+    await db.touchLibrary(storyUrl, url);
     unawaited(prefetcher.prefetch(c.nextUrl));
     // Nghe cũng đọc bản đã sửa từ (cache giữ bản gốc — xem AppDb.fixWords).
     // Dùng URL truyện màn đọc đã truyền, không đoán từ link chương.
-    return db.fixWords(c, storyUrl: await _storyUrlForFix(url));
+    final fixed = await db.fixWords(c, storyUrl: storyUrl);
+    return (raw: c, fixed: fixed);
   }
 
-  Future<String> _storyUrlForFix(String chapterUrl) async {
-    final known = _readingStoryUrl;
+  Future<String> _storyUrlForFix(String chapterUrl, {String? override}) async {
+    final known = override ?? _readingStoryUrl;
     if (known == null) return storyUrlFromChapter(chapterUrl);
     if (chapterBelongsToStory(chapterUrl, known, const [])) return known;
     final toc = await db.getToc(known);
     if (chapterBelongsToStory(chapterUrl, known, toc)) return known;
     final guessed = storyUrlFromChapter(chapterUrl);
-    _readingStoryUrl = guessed;
+    if (override == null) _readingStoryUrl = guessed;
     return guessed;
   }
 
@@ -635,13 +678,14 @@ class TtsPlayer extends ChangeNotifier {
     if (c == null) return;
     // Phát lại từ đầu đoạn văn đang nghe dở thay vì nối giữa chunk:
     // đường nối cũ bị câm sau pause, còn start() luôn synth + play lại đúng.
-    await start(c, paraIndex: currentParaIndex);
+    await start(c, raw: rawChapter, paraIndex: currentParaIndex);
   }
 
   Future<void> stop() async {
     _gen++;
     playing = false;
     loading = false;
+    _loadingUrl = null;
     synthesizing = false;
     // Dừng là ý định rõ ràng: ý định Play chờ khi tải không còn giá trị.
     _playAfterLoad = false;
@@ -700,6 +744,7 @@ class TtsPlayer extends ChangeNotifier {
     // một nguồn sự kiện phải nối lại).
     await _audio.pause();
     await _tts.stop();
+    if (gen != _gen || !playing) return;
     _index = i;
     lastError = null;
     playing = true;
@@ -711,32 +756,36 @@ class TtsPlayer extends ChangeNotifier {
 
   Future<void> nextChapter() async {
     final url = chapter?.nextUrl;
-    if (url == null) return;
+    if (url == null || (loading && _loadingUrl == url)) return;
     await _jumpTo(url);
   }
 
   Future<void> prevChapter() async {
     final url = chapter?.prevUrl;
-    if (url == null) return;
+    if (url == null || (loading && _loadingUrl == url)) return;
     await _jumpTo(url);
   }
 
   Future<void> _jumpTo(String url) async {
     final wasPlaying = playing;
     _gen++;
-    _navGen++;
+    final nav = ++_navGen;
     playing = false;
     _signalResume();
     _chunkDone?.complete();
     _chunkDone = null;
     await _audio.stop();
     await _preview.stop();
+    if (nav != _navGen) return;
     loading = true;
+    _loadingUrl = url;
     _notify();
     try {
-      final c = await _loadChapter(url);
+      final loaded = await _loadChapter(url);
+      if (nav != _navGen) return;
       loading = false;
-      if (c == null) {
+      _loadingUrl = null;
+      if (loaded == null) {
         lastError =
             'Không tải được chương. Mở chương này bằng tay để xem chi tiết.';
         playing = false;
@@ -748,15 +797,18 @@ class TtsPlayer extends ChangeNotifier {
       final wantPlay = _playAfterLoad;
       _playAfterLoad = false;
       if (wasPlaying || wantPlay) {
-        await start(c);
+        await start(loaded.fixed, raw: loaded.raw);
       } else {
-        chapter = c;
-        chunks = chunkify(c);
+        chapter = loaded.fixed;
+        rawChapter = loaded.raw;
+        chunks = chunkify(loaded.fixed);
         _index = 0;
         _notify();
       }
     } catch (e) {
+      if (nav != _navGen) return;
       loading = false;
+      _loadingUrl = null;
       playing = false;
       lastError = 'Không tải được chương: ${friendlyError(e)}';
       _notify();
@@ -798,9 +850,11 @@ class TtsPlayer extends ChangeNotifier {
   }
 
   void cancelSleepTimer() {
+    final had = _sleepTimer != null || sleepAt != null;
     _sleepTimer?.cancel();
     _sleepTimer = null;
     sleepAt = null;
+    if (had) _notify();
   }
 
   void _notify() {
