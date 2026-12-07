@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../adapters/adapter_repository.dart';
 import '../core/cover_image.dart';
 import '../core/errors.dart';
 import '../core/models.dart';
@@ -118,9 +119,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   String _sort = 'recent';
   String _query = '';
   bool _hideAdult = false;
+  bool _installingDefaults = false;
   Set<String> _adultDomains = {};
   // Hiện lại truyện 18+ chỉ trong phiên này; rời app là ẩn lại.
   bool _revealAdult = false;
+  late final AdapterRepository _adapterRepo;
   final TextEditingController _searchCtrl = TextEditingController();
 
   /// Danh sách hiện trên màn: lọc theo [_query] rồi sắp xếp theo [_sort].
@@ -161,6 +164,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   @override
   void initState() {
     super.initState();
+    _adapterRepo = ref.read(adapterRepoProvider);
+    _adapterRepo.addListener(_onAdaptersChanged);
     _load();
     // Kiểm tra chương mới chạy ngầm lúc mở app xong cũng phải refresh list.
     LibraryChecker.revision.addListener(_onExternalCheck);
@@ -168,13 +173,41 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     StoryDownloader.state.addListener(_onDownloadState);
   }
 
+  void _onAdaptersChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    _adapterRepo.removeListener(_onAdaptersChanged);
     LibraryChecker.revision.removeListener(_onExternalCheck);
     LibraryChecker.progress.removeListener(_onProgress);
     StoryDownloader.state.removeListener(_onDownloadState);
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _quickInstallDefaults() async {
+    if (_installingDefaults) return;
+    setState(() => _installingDefaults = true);
+    try {
+      final res = await SourceRegistry(
+        ref.read(appDbProvider),
+        ref.read(adapterRepoProvider),
+      ).installDefaultSources();
+      if (!mounted) return;
+      if (res.installed > 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Đã cài ${res.installed} nguồn truyện')),
+        );
+      } else if (res.errors.isNotEmpty) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(res.errors.first)));
+      }
+      await _load();
+    } finally {
+      if (mounted) setState(() => _installingDefaults = false);
+    }
   }
 
   String? _shownDownloadMessage;
@@ -461,6 +494,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               onTap: () => Navigator.pop(ctx, 'open'),
             ),
             ListTile(
+              leading: const Icon(Icons.list),
+              title: const Text('Mục lục'),
+              onTap: () => Navigator.pop(ctx, 'toc'),
+            ),
+            ListTile(
               leading: const Icon(Icons.headphones),
               title: const Text('Nghe từ chương đang đọc'),
               onTap: () => Navigator.pop(ctx, 'listen'),
@@ -496,6 +534,18 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     switch (action) {
       case 'open':
         _open(item);
+      case 'toc':
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => TocScreen(
+              storyUrl: item['story_url'] as String,
+              currentChapterUrl: item['last_chapter_url'] as String?,
+              storyTitle: item['title'] as String?,
+              fromOutsideReader: true,
+            ),
+          ),
+        ).then((_) => _load());
       case 'listen':
         unawaited(_listen(item));
       case 'download':
@@ -523,7 +573,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         : (isBook ? '$storyUrl:0' : storyUrl);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(isBook ? 'Đang mở sách để nghe…' : 'Đang tải chương để nghe…'),
+        content: Text(
+          isBook ? 'Đang mở sách để nghe…' : 'Đang tải chương để nghe…',
+        ),
       ),
     );
     final ok = await ref
@@ -622,11 +674,20 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   }
 
   Future<void> _remove(Map<String, dynamic> item) async {
+    final storyUrl = item['story_url'] as String? ?? '';
+    final isBook = storyUrl.startsWith('book:');
+    final title = (item['title'] as String? ?? '').trim();
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
-        title: const Text('Xoá khỏi thư viện?'),
-        content: Text(item['title'] as String? ?? ''),
+        title: Text(isBook ? 'Xoá sách đã nhập?' : 'Xoá khỏi thư viện?'),
+        content: Text(
+          isBook
+              ? '"${title.isEmpty ? 'Sách này' : title}" cùng toàn bộ nội dung '
+                    'sách đã nhập trong ứng dụng sẽ bị xoá. Nếu đã xoá file gốc '
+                    'trên máy, bạn sẽ không đọc lại được.'
+              : title,
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -640,7 +701,6 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       ),
     );
     if (ok == true) {
-      final storyUrl = item['story_url'] as String;
       final dl = StoryDownloader.state.value;
       if (dl != null && dl.running && dl.storyUrl == storyUrl) {
         StoryDownloader.cancel();
@@ -797,27 +857,53 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                           const SizedBox(height: 8),
                           Text(
                             hasSources
-                                ? 'Bấm Dán link hoặc Nhập file ở trên, hoặc mở '
-                                      'tab Khám phá để xem truyện của nguồn. '
-                                      'Tìm ở tab Tìm kiếm thì phải bấm Lưu — '
-                                      'tìm thôi chưa thêm vào đây.'
-                                : 'Chưa cài nguồn truyện nào. Cài nguồn để xem '
-                                      'và tìm truyện, hoặc bấm Dán link / '
+                                ? 'Bấm Dán link hoặc Nhập file ở trên, hoặc sang '
+                                      'tab Tìm kiếm / Khám phá để mở đọc truyện.'
+                                : 'Chưa cài nguồn truyện nào. Cài nhanh nguồn mặc '
+                                      'định để xem và tìm truyện, hoặc bấm Dán link / '
                                       'Nhập file ở trên.',
                             textAlign: TextAlign.center,
                             style: Theme.of(context).textTheme.bodyMedium,
                           ),
                           if (!hasSources) ...[
                             const SizedBox(height: 16),
-                            FilledButton.tonalIcon(
-                              onPressed: () => Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => const SourcesScreen(),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              alignment: WrapAlignment.center,
+                              children: [
+                                FilledButton.icon(
+                                  onPressed: _installingDefaults
+                                      ? null
+                                      : _quickInstallDefaults,
+                                  icon: _installingDefaults
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Icon(
+                                          Icons.download_for_offline_outlined,
+                                        ),
+                                  label: Text(
+                                    _installingDefaults
+                                        ? 'Đang cài nguồn...'
+                                        : 'Cài nhanh nguồn mặc định',
+                                  ),
                                 ),
-                              ).then((_) => _load()),
-                              icon: const Icon(Icons.dns_outlined),
-                              label: const Text('Cài nguồn truyện'),
+                                OutlinedButton.icon(
+                                  onPressed: () => Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => const SourcesScreen(),
+                                    ),
+                                  ).then((_) => _load()),
+                                  icon: const Icon(Icons.dns_outlined),
+                                  label: const Text('Cài nguồn truyện'),
+                                ),
+                              ],
                             ),
                           ] else if (widget.onExplore != null) ...[
                             const SizedBox(height: 16),
@@ -946,13 +1032,20 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           ),
           const SizedBox(width: 8),
           Expanded(
-            child: OutlinedButton.icon(
-              onPressed: () => pickAndImportBook(
-                context,
-                ref.read(appDbProvider),
-              ).then((_) => _load()),
-              icon: const Icon(Icons.file_open_outlined),
-              label: const Text('Nhập file'),
+            child: Tooltip(
+              message: 'Hỗ trợ EPUB, MOBI, FB2, TXT',
+              child: OutlinedButton.icon(
+                onPressed: () => pickAndImportBook(
+                  context,
+                  ref.read(appDbProvider),
+                ).then((_) => _load()),
+                icon: const Icon(Icons.file_open_outlined),
+                label: const Text(
+                  'Nhập sách (EPUB, TXT…)',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ),
           ),
         ],
@@ -1057,17 +1150,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   ],
                 ),
               ),
+              // Cất nút Xoá khỏi mặt tiền thẻ để không bấm nhầm; thay bằng nút
+              // Nghe nhanh và menu Tuỳ chọn đầy đủ (Mục lục, Tải, Kiểm tra, Xoá).
               Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   IconButton(
                     visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.delete_outline),
-                    tooltip: 'Xóa khỏi thư viện',
-                    onPressed: () => _remove(item),
+                    icon: const Icon(Icons.headphones_outlined),
+                    tooltip: 'Nghe tiếp',
+                    onPressed: () => unawaited(_listen(item)),
                   ),
-                  // Menu rõ ràng thay vì phải biết nhấn giữ thẻ: nghe, tải cả
-                  // truyện, xoá chương đã tải, kiểm tra chương mới.
                   IconButton(
                     visualDensity: VisualDensity.compact,
                     icon: const Icon(Icons.more_vert),

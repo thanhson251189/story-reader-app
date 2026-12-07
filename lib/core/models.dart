@@ -135,9 +135,7 @@ class SourceAdapter {
 
   /// Biên dịch luật một lần cho mỗi adapter. Luật hỏng bị bỏ RIÊNG: một regex
   /// sai trong registry remote không được làm hỏng cả đường mở chương.
-  static List<(RegExp, String)> _compileRules(
-    List<Map<String, String>> rules,
-  ) {
+  static List<(RegExp, String)> _compileRules(List<Map<String, String>> rules) {
     final out = <(RegExp, String)>[];
     for (final rule in rules) {
       final p = rule['pattern'];
@@ -236,6 +234,16 @@ class SearchResult {
 class ChallengeException implements Exception {
   @override
   String toString() => 'Trang đang chặn bot, cần mở WebView để vượt kiểm tra';
+}
+
+/// Trang đã tải xong và không có dấu hiệu trang chặn bot (Cloudflare/Captcha),
+/// nhưng bộ chọn của nguồn không trích được nội dung (trang đổi giao diện
+/// hoặc yêu cầu đăng nhập/mở khóa).
+class EmptyExtractException extends ChallengeException {
+  @override
+  String toString() =>
+      'Trang đã tải nhưng chưa đọc được nội dung (có thể nguồn đổi giao diện '
+      'hoặc cần đăng nhập).';
 }
 
 /// Cấu trúc địa chỉ chương sách nhập từ file: `book:<mã sách>:<số chương>`.

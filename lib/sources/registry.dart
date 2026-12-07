@@ -81,6 +81,7 @@ class SourceRegistry {
   /// lọc ẩn nội dung khi app mở offline, lúc đó không có index để đọc.
   static const adultDomainsKey = 'adultDomains';
   static const hideAdultKey = 'hideAdult';
+  static const defaultSeededKey = 'defaultSourcesSeeded';
 
   /// Danh sách nguồn do bên phát hành app cung cấp. Bản cài mới luôn trỏ về
   /// index mặc định để màn Nguồn truyện có thứ để cài; máy đã lưu registryUrl
@@ -360,13 +361,42 @@ class SourceRegistry {
     await _setAdultDomain(e.domain, e.adult);
   }
 
-  /// Chạy ngầm lúc mở app: tải index (có cache dự phòng), cài sẵn các bản
-  /// cập nhật nguồn đã cài. Lỗi từng nguồn bỏ qua — người dùng không cần biết
-  /// trừ khi có gì thực sự đổi; trả về số nguồn đã cập nhật để báo một dòng.
-  Future<int> autoUpdateInstalled() async {
+  /// Chạy ngầm lúc mở app: tải index (có cache dự phòng). Nếu bản cài mới chưa
+  /// từng cài nguồn mặc định và chưa có nguồn nào thì tự cài sẵn các nguồn
+  /// thường (bỏ 18+ và nguồn đòi app mới hơn) để người mới dùng được ngay;
+  /// nếu đã có nguồn thì tự cập nhật các nguồn có bản mới.
+  Future<({int installed, int updated})> syncOnStartup() async {
     final entries = await loadIndex();
-    if (entries.isEmpty) return 0;
-    final version = await appVersion();
+    if (entries.isEmpty) return (installed: 0, updated: 0);
+    String version;
+    try {
+      version = await appVersion();
+    } catch (_) {
+      version = '999.0.0';
+    }
+    final seeded = (await db.getSetting(defaultSeededKey)) == '1';
+    if (!seeded && adapters.all.isEmpty) {
+      final targets = entries.where(
+        (e) =>
+            !e.adult &&
+            installed(e.domain) == null &&
+            compareVersions(e.minAppVersion, version) <= 0,
+      );
+      var ok = 0;
+      for (final e in targets) {
+        try {
+          await install(e);
+          ok++;
+        } catch (err) {
+          debugPrint('Tự cài nguồn mặc định ${e.domain} lỗi: $err');
+        }
+      }
+      if (ok > 0) await db.setSetting(defaultSeededKey, '1');
+      return (installed: ok, updated: 0);
+    }
+    if (!seeded && adapters.all.isNotEmpty) {
+      await db.setSetting(defaultSeededKey, '1');
+    }
     final updates = pendingUpdates(entries, adapters, version);
     var ok = 0;
     for (final e in updates) {
@@ -377,8 +407,48 @@ class SourceRegistry {
         debugPrint('Cập nhật nguồn ${e.domain} lỗi: $err');
       }
     }
-    return ok;
+    return (installed: 0, updated: ok);
   }
+
+  /// Cài một chạm tất cả nguồn thường (không 18+, tương thích phiên bản app)
+  /// chưa có trong máy — dùng cho nút cài nhanh ở màn trống hoặc màn Nguồn.
+  Future<({int installed, List<String> errors})> installDefaultSources() async {
+    final entries = await loadIndex();
+    if (entries.isEmpty) {
+      return (
+        installed: 0,
+        errors: ['Chưa tải được danh sách nguồn. Kiểm tra mạng rồi thử lại.'],
+      );
+    }
+    String version;
+    try {
+      version = await appVersion();
+    } catch (_) {
+      version = '999.0.0';
+    }
+    final targets = entries
+        .where(
+          (e) =>
+              !e.adult &&
+              installed(e.domain) == null &&
+              compareVersions(e.minAppVersion, version) <= 0,
+        )
+        .toList();
+    var ok = 0;
+    final errs = <String>[];
+    for (final e in targets) {
+      try {
+        await install(e);
+        ok++;
+      } catch (err) {
+        errs.add('${e.name}: $err');
+      }
+    }
+    if (ok > 0) await db.setSetting(defaultSeededKey, '1');
+    return (installed: ok, errors: errs);
+  }
+
+  Future<int> autoUpdateInstalled() async => (await syncOnStartup()).updated;
 
   static Future<void> restoreInstalled(
     AppDb db,

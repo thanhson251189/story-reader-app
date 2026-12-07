@@ -69,30 +69,56 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    jumpToDiscoverDomain.addListener(_onJumpToDiscover);
     unawaited(_startupTasks().catchError((_) {}));
   }
 
-  // Việc nền lúc mở app: nhắc cập nhật app, tự cập nhật nguồn truyện, tự
-  // kiểm tra chương mới nếu đã lâu chưa kiểm. Nghỉ vài giây để không giành
-  // mạng lúc app vừa mở. Lỗi cập nhật nguồn bỏ qua (lần mở sau thử lại);
-  // lỗi kiểm tra chương mới thì báo, không im.
+  @override
+  void dispose() {
+    jumpToDiscoverDomain.removeListener(_onJumpToDiscover);
+    super.dispose();
+  }
+
+  void _onJumpToDiscover() {
+    final domain = jumpToDiscoverDomain.value;
+    if (domain == null || domain.isEmpty || !mounted) return;
+    jumpToDiscoverDomain.value = null;
+    unawaited(ref.read(appDbProvider).setSetting('discoverSource', domain));
+    setState(() => _tab = 2);
+  }
+
+  // Việc nền lúc mở app: nhắc cập nhật app, tự cài nguồn mặc định (lần đầu)
+  // hoặc tự cập nhật nguồn đã cài, tự kiểm tra chương mới nếu đã lâu chưa kiểm.
   Future<void> _startupTasks() async {
     final db = ref.read(appDbProvider);
+    final repo = ref.read(adapterRepoProvider);
     unawaited(AppUpdater.showIfAny(context, db).catchError((_) => false));
-    await Future<void>.delayed(const Duration(seconds: 3));
+    // Bản cài mới chưa có nguồn nào: cài nguồn mặc định ngay lập tức thay vì
+    // bắt người dùng đứng nhìn 3 màn trống trong 3 giây đầu.
+    if (repo.all.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    } else {
+      await Future<void>.delayed(const Duration(seconds: 3));
+    }
     if (!mounted) return;
     try {
-      final updated = await SourceRegistry(
-        db,
-        ref.read(adapterRepoProvider),
-      ).autoUpdateInstalled();
-      if (updated > 0 && mounted) {
+      final sync = await SourceRegistry(db, repo).syncOnStartup();
+      if (!mounted) return;
+      if (sync.installed > 0) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Đã tự cập nhật $updated nguồn truyện')),
+          SnackBar(
+            content: Text('Đã cài sẵn ${sync.installed} nguồn truyện mặc định'),
+          ),
+        );
+      } else if (sync.updated > 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Đã tự cập nhật ${sync.updated} nguồn truyện'),
+          ),
         );
       }
     } catch (e) {
-      debugPrint('Tự cập nhật nguồn lỗi: $e');
+      debugPrint('Tự đồng bộ nguồn lỗi: $e');
     }
     if (!mounted) return;
     if ((await db.getSetting('autoCheckNew') ?? '1') != '1') return;

@@ -36,6 +36,7 @@ class TtsPlayer extends ChangeNotifier {
   ChapterContent? chapter;
   bool playing = false;
   bool loading = false;
+  bool synthesizing = false;
   // Tốc độ là speed tuyệt đối của just_audio (1.0 = bình thường) vì âm thanh
   // là file WAV synthesizeToFile rồi phát lại, không phải thang 0.5=chuẩn
   // của setSpeechRate (giá trị mặc định 0.5 cũ là để lại từ thời _tts.speak).
@@ -296,6 +297,7 @@ class TtsPlayer extends ChangeNotifier {
     }
     lastError = null;
     playing = true;
+    synthesizing = chunks.isNotEmpty;
     if (keepScreenOn) await WakelockPlus.enable();
     _notify();
     debugPrint('TTS start: ${c.title} (${chunks.length} chunks)');
@@ -372,8 +374,16 @@ class TtsPlayer extends ChangeNotifier {
 
   Future<void> _loop(int gen) async {
     if (_index >= chunks.length) {
+      if (synthesizing) {
+        synthesizing = false;
+        _notify();
+      }
       await _chapterDone();
       return;
+    }
+    if (!synthesizing) {
+      synthesizing = true;
+      _notify();
     }
     var file = await _synthRetry(
       chunks[_index].text,
@@ -389,6 +399,7 @@ class TtsPlayer extends ChangeNotifier {
         // hỏng hàng loạt (3 lần liền) thì dừng thay vì nuốt cả chương im lặng.
         fails++;
         if (fails >= 3) {
+          synthesizing = false;
           lastError =
               'Không tạo được âm thanh đọc. Kiểm tra giọng đọc trong Cài '
               'đặt hệ thống rồi bấm nghe lại.';
@@ -399,9 +410,12 @@ class TtsPlayer extends ChangeNotifier {
         _notify();
         _index++;
         if (_index >= chunks.length) {
+          synthesizing = false;
           await _chapterDone();
           return;
         }
+        synthesizing = true;
+        _notify();
         file = await _synthRetry(
           chunks[_index].text,
           fileName: _chunkFile(_index),
@@ -410,6 +424,7 @@ class TtsPlayer extends ChangeNotifier {
         continue;
       }
       fails = 0;
+      synthesizing = false;
       await _waitResume(gen);
       if (gen != _gen) return;
       await _audio.setFilePath(file);
@@ -437,13 +452,17 @@ class TtsPlayer extends ChangeNotifier {
         await _chapterDone();
         return;
       }
-      file = prefetch == null
-          ? await _synthRetry(
-              chunks[_index].text,
-              fileName: _chunkFile(_index),
-              gen: gen,
-            )
-          : await prefetch;
+      if (prefetch == null) {
+        synthesizing = true;
+        _notify();
+        file = await _synthRetry(
+          chunks[_index].text,
+          fileName: _chunkFile(_index),
+          gen: gen,
+        );
+      } else {
+        file = await prefetch;
+      }
     }
   }
 
@@ -596,6 +615,7 @@ class TtsPlayer extends ChangeNotifier {
   Future<void> pause() async {
     if (!playing) return;
     playing = false;
+    synthesizing = false;
     await _audio.pause();
     await WakelockPlus.disable();
     _notify();
@@ -622,6 +642,7 @@ class TtsPlayer extends ChangeNotifier {
     _gen++;
     playing = false;
     loading = false;
+    synthesizing = false;
     // Dừng là ý định rõ ràng: ý định Play chờ khi tải không còn giá trị.
     _playAfterLoad = false;
     _signalResume();
@@ -682,6 +703,7 @@ class TtsPlayer extends ChangeNotifier {
     _index = i;
     lastError = null;
     playing = true;
+    synthesizing = true;
     if (keepScreenOn) await WakelockPlus.enable();
     _notify();
     unawaited(_loop(gen));

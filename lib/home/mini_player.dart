@@ -108,7 +108,9 @@ class MiniPlayer extends ConsumerWidget {
         final story = player.storyTitle?.trim() ?? '';
         return MiniPlayerBar(
           title: story.isEmpty ? 'Đang nghe' : story,
-          subtitle: c.title,
+          subtitle: player.synthesizing
+              ? 'Đang tạo giọng đọc… · ${c.title}'
+              : c.title,
           playing: player.playing,
           loading: player.loading,
           onToggle: () {

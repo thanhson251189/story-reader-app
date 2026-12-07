@@ -69,6 +69,8 @@ class FakeTtsPlayer extends ChangeNotifier implements TtsPlayer {
   @override
   bool loading = false;
   @override
+  bool synthesizing = false;
+  @override
   String? lastError;
   @override
   DateTime? sleepAt;
@@ -124,6 +126,7 @@ void main() {
     'Back về màn đọc cũ từ màn đọc đè lên thì phím âm lượng vẫn lật trang',
     (tester) async {
       final db = FakeAppDb();
+      db.settings['volPageTurn'] = '1';
       db.cache[chapter(1).url] = chapter(1);
       db.cache[chapter(2).url] = chapter(2);
       final player = FakeTtsPlayer();

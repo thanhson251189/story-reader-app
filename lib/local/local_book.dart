@@ -18,18 +18,18 @@ class LocalBook {
   final List<LocalChapter> chapters;
   final img.Image? cover;
 
-  const LocalBook({
-    required this.title,
-    required this.chapters,
-    this.cover,
-  });
+  const LocalBook({required this.title, required this.chapters, this.cover});
 
   // Đuôi file parse() thử đọc được; BookImporter dùng set này để chặn sớm
   // trước khi đọc cả file vào bộ nhớ. azw3 được thử để trả lỗi rõ ràng
   // (KF8 chưa hỗ trợ) dù không quảng cáo ở nút nhập sách.
   static const formats = {'epub', 'mobi', 'azw', 'azw3', 'fb2', 'txt'};
 
-  static Future<LocalBook> parse(String ext, Uint8List bytes, String fileName) async {
+  static Future<LocalBook> parse(
+    String ext,
+    Uint8List bytes,
+    String fileName,
+  ) async {
     switch (ext) {
       case 'epub':
         return epub(bytes, fileName);
@@ -42,7 +42,9 @@ class LocalBook {
       case 'txt':
         return txt(bytes, fileName);
       default:
-        throw FormatException('Định dạng .$ext chưa hỗ trợ (EPUB, MOBI, AZW3, FB2, TXT)');
+        throw FormatException(
+          'Định dạng .$ext chưa hỗ trợ (EPUB, MOBI, AZW3, FB2, TXT)',
+        );
     }
   }
 
@@ -59,7 +61,10 @@ class LocalBook {
   static String _titleKey(String s) =>
       s.toLowerCase().replaceAll(RegExp(r'[^0-9a-zà-ỹ]+'), '');
 
-  static List<LocalChapter> _htmlChapters(String htmlText, List<(String, String?)> toc) {
+  static List<LocalChapter> _htmlChapters(
+    String htmlText,
+    List<(String, String?)> toc,
+  ) {
     final doc = hparser.parse(htmlText);
     for (final e in doc.querySelectorAll('script, style, head')) {
       e.remove();
@@ -93,7 +98,11 @@ class LocalBook {
       if (title.isEmpty && m < marks.length) return;
       final t = title.isEmpty ? 'Phần ${chapters.length + 1}' : title;
       if (_titleKey(cur.first) == _titleKey(t)) cur.removeAt(0);
-      if (cur.isNotEmpty) chapters.add(LocalChapter(title: t, paragraphs: List<String>.from(cur)));
+      if (cur.isNotEmpty) {
+        chapters.add(
+          LocalChapter(title: t, paragraphs: List<String>.from(cur)),
+        );
+      }
       cur = [];
     }
 
@@ -119,18 +128,33 @@ class LocalBook {
     if (chapters.isEmpty) {
       final t = _clean(body.text);
       if (t.isNotEmpty) {
-        return [LocalChapter(title: title.isEmpty ? 'Phần 1' : title, paragraphs: t)];
+        return [
+          LocalChapter(title: title.isEmpty ? 'Phần 1' : title, paragraphs: t),
+        ];
       }
     }
     return chapters;
   }
 
-  static List<LocalChapter> _htmlParagraphsAsOne(String htmlText, String title) {
+  static List<LocalChapter> _htmlParagraphsAsOne(
+    String htmlText,
+    String title,
+  ) {
     return _htmlChapters(htmlText, [(title, null)]);
   }
 
   static const _blockTags = {
-    'p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'blockquote', 'pre'
+    'p',
+    'div',
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'h5',
+    'h6',
+    'li',
+    'blockquote',
+    'pre',
   };
 
   static List<LocalChapter> _chaptersFromParagraphs(List<String> paras) {
@@ -141,7 +165,9 @@ class LocalBook {
     void flush() {
       if (buf.isEmpty) return;
       final name = title.isEmpty ? 'Phần ${chapters.length + 1}' : title;
-      chapters.add(LocalChapter(title: name, paragraphs: List<String>.from(buf)));
+      chapters.add(
+        LocalChapter(title: name, paragraphs: List<String>.from(buf)),
+      );
       buf = [];
       title = '';
     }
@@ -207,12 +233,14 @@ class LocalBook {
 
   static String _decodeText(Uint8List b) {
     if (b.length >= 2 && b[0] == 0xFF && b[1] == 0xFE) {
-      return String.fromCharCodes(
-          [for (var i = 2; i + 1 < b.length; i += 2) b[i] | (b[i + 1] << 8)]);
+      return String.fromCharCodes([
+        for (var i = 2; i + 1 < b.length; i += 2) b[i] | (b[i + 1] << 8),
+      ]);
     }
     if (b.length >= 2 && b[0] == 0xFE && b[1] == 0xFF) {
-      return String.fromCharCodes(
-          [for (var i = 2; i + 1 < b.length; i += 2) (b[i] << 8) | b[i + 1]]);
+      return String.fromCharCodes([
+        for (var i = 2; i + 1 < b.length; i += 2) (b[i] << 8) | b[i + 1],
+      ]);
     }
     var s = utf8.decode(b, allowMalformed: true);
     if (s.startsWith('\uFEFF')) s = s.substring(1);
@@ -221,10 +249,14 @@ class LocalBook {
 
   static Future<LocalBook> epub(Uint8List bytes, String fileName) async {
     final book = await EpubReader.readBook(bytes);
-    final title = (book.Title ?? '').trim().isEmpty ? fileName : book.Title!.trim();
+    final title = (book.Title ?? '').trim().isEmpty
+        ? fileName
+        : book.Title!.trim();
 
     final hrefById = <String, String>{};
-    for (final it in book.Schema?.Package?.Manifest?.Items ?? const <EpubManifestItem>[]) {
+    for (final it
+        in book.Schema?.Package?.Manifest?.Items ??
+            const <EpubManifestItem>[]) {
       if (it.Id != null && it.Href != null) hrefById[it.Id!] = it.Href!;
     }
 
@@ -233,7 +265,10 @@ class LocalBook {
       for (final c in cs ?? const <EpubChapter>[]) {
         final f = c.ContentFileName;
         if (f != null) {
-          tocByFile.putIfAbsent(f, () => []).add(((c.Title ?? '').trim(), c.Anchor));
+          tocByFile.putIfAbsent(f, () => []).add((
+            (c.Title ?? '').trim(),
+            c.Anchor,
+          ));
         }
         walkToc(c.SubChapters);
       }
@@ -250,7 +285,9 @@ class LocalBook {
       if (href == null || !seen.add(href)) continue;
       final file = html[href];
       if (file == null) continue;
-      chapters.addAll(_htmlChapters(file.Content ?? '', tocByFile[href] ?? const []));
+      chapters.addAll(
+        _htmlChapters(file.Content ?? '', tocByFile[href] ?? const []),
+      );
     }
 
     if (chapters.isEmpty) {
@@ -268,18 +305,15 @@ class LocalBook {
       flatten(book.Chapters);
       for (final c in flat) {
         chapters.addAll(
-            _htmlChapters(c.HtmlContent ?? '', [((c.Title ?? '').trim(), null)]));
+          _htmlChapters(c.HtmlContent ?? '', [((c.Title ?? '').trim(), null)]),
+        );
       }
     }
 
     if (chapters.isEmpty) {
       throw FormatException('Không tìm thấy nội dung văn bản trong file EPUB');
     }
-    return LocalBook(
-      title: title,
-      chapters: chapters,
-      cover: book.CoverImage,
-    );
+    return LocalBook(title: title, chapters: chapters, cover: book.CoverImage);
   }
 
   static int _u16(Uint8List b, int o) =>
@@ -355,7 +389,8 @@ class LocalBook {
     var version = 0;
     var encoding = 0;
     var fullName = '';
-    if (rec0.length >= 16 + 4 && String.fromCharCodes(rec0.sublist(16, 20)) == 'MOBI') {
+    if (rec0.length >= 16 + 4 &&
+        String.fromCharCodes(rec0.sublist(16, 20)) == 'MOBI') {
       final headerLen = _u32(rec0, 20);
       encoding = _u32(rec0, 28);
       version = _u32(rec0, 36);
@@ -382,10 +417,14 @@ class LocalBook {
       }
     }
     if (version >= 8) {
-      throw FormatException('AZW3/KF8 chưa hỗ trợ. Hãy chuyển sang EPUB (Calibre) rồi đọc.');
+      throw FormatException(
+        'Định dạng sách AZW3 mới chưa đọc trực tiếp được. Hãy chuyển file sang đuôi EPUB rồi nhập lại.',
+      );
     }
     if (compression != 1 && compression != 2) {
-      throw FormatException('File nén HUFF/CDIC chưa hỗ trợ. Hãy chuyển sang EPUB.');
+      throw FormatException(
+        'File sách này dùng kiểu nén cũ chưa hỗ trợ. Hãy chuyển file sang đuôi EPUB rồi nhập lại.',
+      );
     }
 
     final out = BytesBuilder(copy: false);
@@ -402,16 +441,24 @@ class LocalBook {
         ? utf8.decode(all, allowMalformed: true)
         : latin1.decode(all);
 
-    final paras = _htmlParagraphsAsOne(text, '')
-        .expand((c) => c.paragraphs)
-        .toList();
+    final paras = _htmlParagraphsAsOne(
+      text,
+      '',
+    ).expand((c) => c.paragraphs).toList();
     final chapters = _chaptersFromParagraphs(paras);
-    if (chapters.isEmpty) throw FormatException('Không đọc được nội dung file $format');
+    if (chapters.isEmpty) {
+      throw FormatException('Không đọc được nội dung file $format');
+    }
 
     final pdbName = utf8
-        .decode(b.sublist(0, 32).takeWhile((c) => c != 0).toList(), allowMalformed: true)
+        .decode(
+          b.sublist(0, 32).takeWhile((c) => c != 0).toList(),
+          allowMalformed: true,
+        )
         .trim();
-    final name = fullName.isNotEmpty ? fullName : (pdbName.isNotEmpty ? pdbName : fileName);
+    final name = fullName.isNotEmpty
+        ? fullName
+        : (pdbName.isNotEmpty ? pdbName : fileName);
     return LocalBook(title: name, chapters: chapters);
   }
 
@@ -469,8 +516,12 @@ class LocalBook {
       final t = titleOf(section);
       final own = parasOf(section);
       if (own.isNotEmpty) {
-        chapters.add(LocalChapter(
-            title: t ?? inherited ?? 'Phần ${chapters.length + 1}', paragraphs: own));
+        chapters.add(
+          LocalChapter(
+            title: t ?? inherited ?? 'Phần ${chapters.length + 1}',
+            paragraphs: own,
+          ),
+        );
       }
       for (final s in sub) {
         walk(s, t ?? inherited);
@@ -489,7 +540,9 @@ class LocalBook {
             .where((s) => s.isNotEmpty)
             .toList();
         if (ps.isNotEmpty) {
-          chapters.add(LocalChapter(title: 'Phần ${chapters.length + 1}', paragraphs: ps));
+          chapters.add(
+            LocalChapter(title: 'Phần ${chapters.length + 1}', paragraphs: ps),
+          );
         }
       } else {
         for (final s in secs) {
@@ -499,7 +552,10 @@ class LocalBook {
     }
 
     if (chapters.isEmpty) throw FormatException('File FB2 không có nội dung');
-    return LocalBook(title: title.isEmpty ? fileName : title, chapters: chapters);
+    return LocalBook(
+      title: title.isEmpty ? fileName : title,
+      chapters: chapters,
+    );
   }
 
   static LocalBook txt(Uint8List bytes, String fileName) {

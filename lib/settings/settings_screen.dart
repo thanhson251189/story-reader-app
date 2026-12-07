@@ -39,6 +39,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _autoCheck = true;
   bool _hideAdult = false;
   bool _notifyNew = false;
+  ThemeMode _themeMode = ThemeMode.system;
   bool _checkingUpdate = false;
   bool _busy = false; // đang sao lưu / phục hồi
   int _wordFixCount = 0; // số cụm từ sửa lỗi người dùng đã dạy
@@ -68,6 +69,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             '0') ==
         '1';
     final fixes = await ref.read(appDbProvider).getWordFixes();
+    final themeMode = parseAppThemeMode(
+      await ref.read(appDbProvider).getSetting('appThemeMode'),
+    );
+    appThemeModeNotifier.value = themeMode;
     if (mounted) {
       setState(() {
         _version = version;
@@ -75,6 +80,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         _autoCheck = auto;
         _hideAdult = hideAdult;
         _notifyNew = notifyNew;
+        _themeMode = themeMode;
         _wordFixCount = fixes.length;
       });
     }
@@ -114,6 +120,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     } finally {
       if (mounted) setState(() => _checkingUpdate = false);
     }
+  }
+
+  Future<void> _setThemeMode(ThemeMode mode) async {
+    setState(() => _themeMode = mode);
+    appThemeModeNotifier.value = mode;
+    await ref
+        .read(appDbProvider)
+        .setSetting('appThemeMode', appThemeModeKey(mode));
   }
 
   Future<void> _toggleAutoCheck(bool v) async {
@@ -301,8 +315,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       );
       final db = ref.read(appDbProvider);
       final text = await File(path).readAsString();
-      final data =
-          (await Isolate.run(() => jsonDecode(text))) as Map<String, dynamic>;
+      final decoded = await Isolate.run(() => jsonDecode(text));
+      if (decoded is! Map) {
+        throw const FormatException(
+          'File đã chọn không phải bản sao lưu của Story Reader',
+        );
+      }
+      final data = Map<String, dynamic>.from(decoded);
       await DataBackup(db).import(data);
       // Bản nguồn truyện đã cài nằm trong settings khôi phục; nạp luôn để
       // không phải mở lại app.
@@ -363,6 +382,44 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           Card(
             child: Column(
               children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Giao diện ứng dụng',
+                        style: theme.textTheme.bodyLarge,
+                      ),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: SegmentedButton<ThemeMode>(
+                          segments: const [
+                            ButtonSegment(
+                              value: ThemeMode.system,
+                              label: Text('Hệ thống'),
+                              icon: Icon(Icons.brightness_auto, size: 18),
+                            ),
+                            ButtonSegment(
+                              value: ThemeMode.light,
+                              label: Text('Sáng'),
+                              icon: Icon(Icons.light_mode, size: 18),
+                            ),
+                            ButtonSegment(
+                              value: ThemeMode.dark,
+                              label: Text('Tối'),
+                              icon: Icon(Icons.dark_mode, size: 18),
+                            ),
+                          ],
+                          selected: {_themeMode},
+                          onSelectionChanged: (s) => _setThemeMode(s.first),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
                 SwitchListTile(
                   key: const ValueKey('auto-check-new'),
                   secondary: const Icon(Icons.new_releases_outlined),

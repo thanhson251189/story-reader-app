@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+
 import '../core/models.dart';
 import '../data/app_db.dart';
 import '../fetcher/web_fetcher.dart';
@@ -54,51 +55,60 @@ class _SourceLoginScreenState extends State<SourceLoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text('Đăng nhập ${widget.name}'),
-        actions: [
-          IconButton(
-            tooltip: 'Nạp lại trang',
-            onPressed: () {
-              setState(() {
-                _loading = true;
-                _loadError = null;
-              });
-              _controller?.reload();
-            },
-            icon: const Icon(Icons.refresh),
-          ),
-          IconButton(
-            tooltip: 'Đã đăng nhập xong',
-            onPressed: () => Navigator.pop(context),
-            icon: const Icon(Icons.check),
-          ),
-        ],
-      ),
-      body: Stack(
-        children: [
-          InAppWebView(
-            initialUrlRequest: URLRequest(url: WebUri(widget.url)),
-            initialSettings: WebFetcher.settings,
-            onWebViewCreated: (c) => _controller = c,
-            onLoadStop: (_, _) => setState(() {
-              _loading = false;
-              _loadError = null;
-            }),
-            onReceivedError: (controller, request, error) {
-              // Lỗi tài nguyên phụ (ảnh, script...) không coi là hỏng trang.
-              if (request.isForMainFrame != true) return;
-              setState(() {
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) return;
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        messenger?.showSnackBar(
+          SnackBar(content: Text('Đã lưu phiên đăng nhập ${widget.name}')),
+        );
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text('Đăng nhập ${widget.name}'),
+          actions: [
+            IconButton(
+              tooltip: 'Nạp lại trang',
+              onPressed: () {
+                setState(() {
+                  _loading = true;
+                  _loadError = null;
+                });
+                _controller?.reload();
+              },
+              icon: const Icon(Icons.refresh),
+            ),
+            TextButton.icon(
+              onPressed: () => Navigator.pop(context),
+              icon: const Icon(Icons.check, size: 18),
+              label: const Text('Xong'),
+            ),
+          ],
+        ),
+        body: Stack(
+          children: [
+            InAppWebView(
+              initialUrlRequest: URLRequest(url: WebUri(widget.url)),
+              initialSettings: WebFetcher.settings,
+              onWebViewCreated: (c) => _controller = c,
+              onLoadStop: (_, _) => setState(() {
                 _loading = false;
-                _loadError = error.description.toString();
-              });
-            },
-          ),
-          if (_loading && _loadError == null)
-            const Center(child: CircularProgressIndicator()),
-          if (_loadError != null) _errorView(),
-        ],
+                _loadError = null;
+              }),
+              onReceivedError: (controller, request, error) {
+                // Lỗi tài nguyên phụ (ảnh, script...) không coi là hỏng trang.
+                if (request.isForMainFrame != true) return;
+                setState(() {
+                  _loading = false;
+                  _loadError = error.description.toString();
+                });
+              },
+            ),
+            if (_loading && _loadError == null)
+              const Center(child: CircularProgressIndicator()),
+            if (_loadError != null) _errorView(),
+          ],
+        ),
       ),
     );
   }

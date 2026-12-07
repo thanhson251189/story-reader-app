@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../adapters/adapter_repository.dart';
 import '../core/cover_image.dart';
 import '../core/errors.dart';
 import '../core/models.dart';
@@ -10,6 +11,7 @@ import '../core/providers.dart';
 import '../fetcher/web_fetcher.dart';
 import '../fetcher/webview_fallback_screen.dart';
 import '../reader/reader_screen.dart';
+import '../reader/toc_screen.dart';
 import '../sources/registry.dart';
 import '../sources/source_login_screen.dart';
 import '../sources/sources_screen.dart';
@@ -18,6 +20,7 @@ enum _Status { loading, done, error }
 
 class _SourceState {
   _Status status = _Status.loading;
+  bool active = false;
   List<SearchResult> results = [];
   String? error;
   bool blocked = false;
@@ -65,18 +68,54 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   Map<String, String> _names = {};
   Set<String> _saved = {};
   bool _hideAdult = false;
+  bool _installingDefaults = false;
   Set<String> _adultDomains = {};
+  late final AdapterRepository _adapterRepo;
 
   @override
   void initState() {
     super.initState();
+    _adapterRepo = ref.read(adapterRepoProvider);
+    _adapterRepo.addListener(_onAdaptersChanged);
+    unawaited(_loadMeta());
+  }
+
+  void _onAdaptersChanged() {
+    if (!mounted) return;
+    setState(() {});
     unawaited(_loadMeta());
   }
 
   @override
   void didUpdateWidget(SearchScreen old) {
     super.didUpdateWidget(old);
-    if (widget.active && !old.active) setState(() {});
+    if (widget.active && !old.active) {
+      setState(() {});
+      unawaited(_loadMeta());
+    }
+  }
+
+  Future<void> _quickInstallDefaults() async {
+    if (_installingDefaults) return;
+    setState(() => _installingDefaults = true);
+    try {
+      final res = await SourceRegistry(
+        ref.read(appDbProvider),
+        ref.read(adapterRepoProvider),
+      ).installDefaultSources();
+      if (!mounted) return;
+      if (res.installed > 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Đã cài ${res.installed} nguồn truyện')),
+        );
+      } else if (res.errors.isNotEmpty) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(res.errors.first)));
+      }
+      await _loadMeta();
+    } finally {
+      if (mounted) setState(() => _installingDefaults = false);
+    }
   }
 
   Future<void> _openSources() async {
@@ -111,6 +150,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
   @override
   void dispose() {
+    _adapterRepo.removeListener(_onAdaptersChanged);
     _q.dispose();
     super.dispose();
   }
@@ -186,11 +226,15 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     Future<void> worker() async {
       while (queue.isNotEmpty && gen == _gen) {
         final a = queue.removeAt(0);
+        if (mounted && gen == _gen) {
+          setState(() => _states[a.domain]?.active = true);
+        }
         try {
           final r = await ref.read(webFetcherProvider).searchStories(q, a);
           if (gen != _gen || !mounted) return;
           setState(() {
             _states[a.domain]!
+              ..active = false
               ..status = _Status.done
               ..results = r;
           });
@@ -198,6 +242,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           if (gen != _gen || !mounted) return;
           setState(() {
             _states[a.domain]!
+              ..active = false
               ..status = _Status.error
               ..blocked = e is ChallengeException
               ..error = friendlyError(e);
@@ -246,18 +291,36 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         if (map == null || !mounted) return;
         info = WebFetcher.parseStory(map);
       }
-      // Lưu mục lục để vuốt/nghe sang chương kế trên trang không có nút
-      // chương sau. Không thêm vào thư viện. Bản thiếu hoặc ngắn hơn thì bỏ.
-      await ref.read(appDbProvider).saveTocUnlessShorter(r.url, info);
-      final lib = await ref.read(appDbProvider).getLibrary();
+      final db = ref.read(appDbProvider);
+      await db.saveTocUnlessShorter(r.url, info);
+      final lib = await db.getLibrary();
       final saved = lib
           .where((e) => sameChapterUrl(e['story_url'] as String?, r.url))
           .firstOrNull;
       final storyUrl = saved?['story_url'] as String? ?? r.url;
       final last = saved?['last_chapter_url'] as String?;
-      // Trang không có danh sách chương thì mở thẳng nó như một chương.
+      final storyTitle = info.title.trim().isEmpty
+          ? (r.title.trim().isEmpty ? 'Truyện đang đọc' : r.title.trim())
+          : info.title.trim();
       final url =
           last ?? (info.chapters.isEmpty ? r.url : info.chapters.first.url);
+      // Đồng nhất với tab Khám phá: chọn mở đọc một truyện thì tự lưu vào Thư
+      // viện để người dùng đọc xong thoát ra không bị mất dấu truyện vừa đọc.
+      if (saved == null) {
+        try {
+          await db.upsertLibrary(
+            storyUrl: storyUrl,
+            title: storyTitle,
+            coverUrl: info.coverUrl ?? r.coverUrl,
+            lastChapterUrl: url,
+          );
+          if (info.chapters.isNotEmpty) {
+            final latest = info.chapters.last;
+            await db.setLatestChapter(storyUrl, latest.url, latest.title);
+          }
+          if (mounted) setState(() => _saved.add(storyUrl));
+        } catch (_) {}
+      }
       if (!mounted) return;
       await Navigator.push(
         context,
@@ -265,7 +328,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           builder: (_) => ReaderScreen(
             url: url,
             storyUrl: storyUrl,
-            storyTitle: info.title.trim().isEmpty ? r.title : info.title,
+            storyTitle: storyTitle,
           ),
         ),
       );
@@ -279,6 +342,21 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     } finally {
       if (mounted) setState(() => _opening = null);
     }
+  }
+
+  Future<void> _openStoryToc(SearchResult r) async {
+    if (_opening != null) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => TocScreen(
+          storyUrl: r.url,
+          storyTitle: r.title,
+          fromOutsideReader: true,
+        ),
+      ),
+    );
+    if (mounted) await _loadMeta();
   }
 
   /// Lưu ngay tên truyện đã có. Không chờ tải hết mục lục — tải chương đầu
@@ -366,24 +444,33 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-            child: TextField(
-              controller: _q,
-              textInputAction: TextInputAction.search,
-              autocorrect: false,
-              decoration: InputDecoration(
-                hintText: 'Tên truyện, tác giả...',
-                border: const OutlineInputBorder(),
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: _q.text.isEmpty
-                    ? null
-                    : IconButton(
-                        icon: const Icon(Icons.clear),
-                        tooltip: 'Xoá từ khoá',
-                        onPressed: () => setState(() => _q.clear()),
-                      ),
-              ),
-              onChanged: (_) => setState(() {}),
-              onSubmitted: (_) => _run(),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _q,
+                    textInputAction: TextInputAction.search,
+                    autocorrect: false,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: 'Tên truyện, tác giả...',
+                      border: const OutlineInputBorder(),
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: _q.text.isEmpty
+                          ? null
+                          : IconButton(
+                              icon: const Icon(Icons.clear),
+                              tooltip: 'Xoá từ khoá',
+                              onPressed: () => setState(() => _q.clear()),
+                            ),
+                    ),
+                    onChanged: (_) => setState(() {}),
+                    onSubmitted: (_) => _run(),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(onPressed: _run, child: const Text('Tìm')),
+              ],
             ),
           ),
           const SizedBox(height: 8),
@@ -412,35 +499,49 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
               child: Card(
                 margin: EdgeInsets.zero,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 320),
-                  child: ListView(
-                    shrinkWrap: true,
-                    padding: EdgeInsets.zero,
-                    children: [
-                      CheckboxListTile(
-                        dense: true,
-                        title: const Text('Tất cả nguồn'),
-                        value: _picked == null,
-                        onChanged: (v) => setState(
-                          () => _picked = v == true ? null : <String>{},
-                        ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 280),
+                      child: ListView(
+                        shrinkWrap: true,
+                        padding: EdgeInsets.zero,
+                        children: [
+                          CheckboxListTile(
+                            dense: true,
+                            title: const Text('Tất cả nguồn'),
+                            value: _picked == null,
+                            onChanged: (v) => setState(
+                              () => _picked = v == true ? null : <String>{},
+                            ),
+                          ),
+                          for (final a in _supported)
+                            CheckboxListTile(
+                              dense: true,
+                              title: Text(_label(a)),
+                              value:
+                                  _picked == null ||
+                                  _picked!.contains(a.domain),
+                              onChanged: (_) => setState(() {
+                                _picked = SearchScreen.toggleSource(
+                                  _picked,
+                                  a.domain,
+                                  _supported.map((x) => x.domain).toList(),
+                                );
+                              }),
+                            ),
+                        ],
                       ),
-                      for (final a in _supported)
-                        CheckboxListTile(
-                          dense: true,
-                          title: Text(_label(a)),
-                          value: _picked == null || _picked!.contains(a.domain),
-                          onChanged: (_) => setState(() {
-                            _picked = SearchScreen.toggleSource(
-                              _picked,
-                              a.domain,
-                              _supported.map((x) => x.domain).toList(),
-                            );
-                          }),
-                        ),
-                    ],
-                  ),
+                    ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: () => setState(() => _pickerOpen = false),
+                        child: const Text('Đóng'),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -453,64 +554,92 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               ),
             ),
           Expanded(
-            child: !_searched
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(32),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.travel_explore,
-                            size: 64,
-                            color: Theme.of(context).colorScheme.outline,
-                          ),
-                          const SizedBox(height: 16),
-                          Text(
-                            noSearchSources
-                                ? 'Chưa cài nguồn để tìm'
-                                : 'Tìm truyện trong các nguồn',
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            noSearchSources
-                                ? 'Vào Nguồn truyện để cài nguồn, rồi quay '
-                                      'lại đây tìm. Chưa có nguồn thì chỉ '
-                                      'đọc được sách trong máy.'
-                                : 'Nhập từ khoá rồi bấm tìm. Chọn một nguồn '
-                                      'hoặc để Tất cả để tìm song song.',
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.bodyMedium,
-                          ),
-                          if (noSearchSources) ...[
-                            const SizedBox(height: 16),
-                            FilledButton.tonalIcon(
-                              onPressed: _openSources,
-                              icon: const Icon(Icons.dns_outlined),
-                              label: const Text('Cài nguồn truyện'),
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: _pickerOpen
+                  ? () => setState(() => _pickerOpen = false)
+                  : null,
+              child: !_searched
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(32),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.travel_explore,
+                              size: 64,
+                              color: Theme.of(context).colorScheme.outline,
                             ),
+                            const SizedBox(height: 16),
+                            Text(
+                              noSearchSources
+                                  ? 'Chưa cài nguồn để tìm'
+                                  : 'Tìm truyện trong các nguồn',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              noSearchSources
+                                  ? 'Bấm Cài nhanh bên dưới để cài bộ nguồn mặc định, '
+                                        'hoặc vào Nguồn truyện để chọn riêng.'
+                                  : 'Nhập từ khoá rồi bấm Tìm. Chạm tên truyện để '
+                                        'đọc ngay, hoặc bấm biểu tượng danh sách để chọn chương.',
+                              textAlign: TextAlign.center,
+                              style: Theme.of(context).textTheme.bodyMedium,
+                            ),
+                            if (noSearchSources) ...[
+                              const SizedBox(height: 16),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                alignment: WrapAlignment.center,
+                                children: [
+                                  FilledButton.icon(
+                                    onPressed: _installingDefaults
+                                        ? null
+                                        : _quickInstallDefaults,
+                                    icon: _installingDefaults
+                                        ? const SizedBox(
+                                            width: 16,
+                                            height: 16,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        : const Icon(
+                                            Icons.download_for_offline_outlined,
+                                          ),
+                                    label: Text(
+                                      _installingDefaults
+                                          ? 'Đang cài nguồn...'
+                                          : 'Cài nhanh nguồn mặc định',
+                                    ),
+                                  ),
+                                  OutlinedButton.icon(
+                                    onPressed: _openSources,
+                                    icon: const Icon(Icons.dns_outlined),
+                                    label: const Text('Cài nguồn truyện'),
+                                  ),
+                                ],
+                              ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
+                    )
+                  : ListView(
+                      padding: const EdgeInsets.all(16),
+                      children: [
+                        for (final a in _adapters.where(
+                          (x) => _states.containsKey(x.domain),
+                        ))
+                          _sourceSection(a),
+                      ],
                     ),
-                  )
-                : ListView(
-                    padding: const EdgeInsets.all(16),
-                    children: [
-                      for (final a in _adapters.where(
-                        (x) => _states.containsKey(x.domain),
-                      ))
-                        _sourceSection(a),
-                    ],
-                  ),
+            ),
           ),
         ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _run,
-        icon: const Icon(Icons.search),
-        label: const Text('Tìm'),
       ),
     );
   }
@@ -534,10 +663,22 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 Text(_label(a), style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(width: 8),
                 if (s.status == _Status.loading)
-                  const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      if (!s.active) ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          'Đang chờ…',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ],
                   )
                 else if (s.status == _Status.done)
                   Text(
@@ -588,6 +729,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                                   a,
                                   names[a.domain] ?? a.domain,
                                 );
+                                if (mounted) unawaited(_run());
                               },
                               icon: const Icon(Icons.login),
                               label: const Text('Đăng nhập'),
@@ -626,6 +768,15 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Chọn chương (Mục lục)',
+                      icon: const Icon(Icons.list),
+                      onPressed: _opening != null
+                          ? null
+                          : () => _openStoryToc(r),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
                       tooltip: _isSaved(r.url)
                           ? 'Đã trong thư viện'
                           : 'Lưu vào thư viện',

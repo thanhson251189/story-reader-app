@@ -60,7 +60,10 @@ void main() {
     );
     db.toc = [
       for (var i = 1; i <= 1350; i++)
-        ChapterRef(title: 'Chương $i', url: 'https://x.test/truyen/a/chuong-$i'),
+        ChapterRef(
+          title: 'Chương $i',
+          url: 'https://x.test/truyen/a/chuong-$i',
+        ),
     ];
 
     await tester.pumpWidget(
@@ -73,9 +76,8 @@ void main() {
         child: MaterialApp(
           home: Builder(
             builder: (context) => MediaQuery(
-              data: MediaQuery.of(
-                context,
-              ).copyWith(textScaler: const TextScaler.linear(1.6)),
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: const TextScaler.linear(1.6)),
               child: const ReaderScreen(url: url),
             ),
           ),
@@ -84,7 +86,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('1234/1350'), findsOneWidget);
+    expect(find.text('Chương 1234/1350'), findsOneWidget);
     expect(find.text('Thiên Hải Quan Vụ'), findsOneWidget);
     expect(find.byTooltip('Nghe đọc'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -119,10 +121,8 @@ class _FakeAppDb extends AppDb {
   }
 
   @override
-  Future<ChapterContent> fixWords(
-    ChapterContent c, {
-    String? storyUrl,
-  }) async => c;
+  Future<ChapterContent> fixWords(ChapterContent c, {String? storyUrl}) async =>
+      c;
 
   @override
   Future<void> touchLibrary(String storyUrl, String chapterUrl) async {}
@@ -153,6 +153,8 @@ class _FakeTtsPlayer extends ChangeNotifier implements TtsPlayer {
   bool playing = false;
   @override
   bool loading = false;
+  @override
+  bool synthesizing = false;
   @override
   String? lastError;
   @override

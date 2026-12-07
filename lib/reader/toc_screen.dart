@@ -13,7 +13,20 @@ import 'reader_screen.dart';
 class TocScreen extends ConsumerStatefulWidget {
   final String storyUrl;
   final String? currentChapterUrl;
-  const TocScreen({super.key, required this.storyUrl, this.currentChapterUrl});
+  final String? storyTitle;
+
+  /// true khi mục lục được mở trực tiếp từ ngoài màn đọc (Dán link, Thư viện,
+  /// Tìm kiếm) — chạm vào chương phải `push` màn đọc (để bấm Back còn quay lại
+  /// chọn chương khác), thay vì `pushReplacement` như khi đang ở trong màn đọc.
+  final bool fromOutsideReader;
+
+  const TocScreen({
+    super.key,
+    required this.storyUrl,
+    this.currentChapterUrl,
+    this.storyTitle,
+    this.fromOutsideReader = false,
+  });
 
   static String chapterLabel(String title, int number) {
     final t = title.trim();
@@ -63,6 +76,8 @@ class _TocScreenState extends ConsumerState<TocScreen> {
   bool _loading = true;
   String? _error;
   String? _title;
+  bool _inLibrary = false;
+  bool _savingLib = false;
   bool _downloading = false;
   bool _dlCancel = false;
   int _dlDone = 0;
@@ -76,6 +91,9 @@ class _TocScreenState extends ConsumerState<TocScreen> {
   @override
   void initState() {
     super.initState();
+    _title = widget.storyTitle?.trim().isEmpty == true
+        ? null
+        : widget.storyTitle?.trim();
     StoryDownloader.state.addListener(_onStoryDownload);
     _load();
   }
@@ -135,6 +153,23 @@ class _TocScreenState extends ConsumerState<TocScreen> {
           lastChapterUrl: widget.currentChapterUrl,
         );
       }
+      if (_title == null || _title!.isEmpty) {
+        try {
+          final lib = await db.getLibrary();
+          for (final row in lib) {
+            if (sameChapterUrl(row['story_url'] as String?, widget.storyUrl)) {
+              final savedTitle = (row['title'] as String? ?? '').trim();
+              if (savedTitle.isNotEmpty) _title = savedTitle;
+              _inLibrary = true;
+              break;
+            }
+          }
+        } catch (_) {}
+      } else {
+        try {
+          _inLibrary = await db.isInLibrary(widget.storyUrl);
+        } catch (_) {}
+      }
       final cached = await db.getCachedChapterUrls();
       final opened = await db.openedChapterUrls();
       if (!mounted) return;
@@ -166,8 +201,10 @@ class _TocScreenState extends ConsumerState<TocScreen> {
   }
 
   Future<void> _downloadAhead(int count) async {
-    if (count < 0) {
-      // Tải cả truyện chạy ở tầng riêng nên không chết khi rời màn mục lục.
+    if (count < 0 || count >= 50) {
+      // Tải cả truyện hoặc tải gói lớn (50–100 chương) chạy ở StoryDownloader
+      // tầng nền để bấm Back hoặc mở chương đọc tiếp vẫn tải đủ, không bị huỷ
+      // ngầm khi rời màn Mục lục.
       if (StoryDownloader.running) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -181,8 +218,24 @@ class _TocScreenState extends ConsumerState<TocScreen> {
         fetcher: ref.read(webFetcherProvider),
         adapters: ref.read(adapterRepoProvider),
         storyUrl: widget.storyUrl,
+        fromChapterUrl: widget.currentChapterUrl,
+        maxCount: count < 0 ? null : count,
       );
-      if (ok || !mounted) return;
+      if (ok) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                count < 0
+                    ? 'Đang tải cả truyện ở nền. Có thể mở chương đọc bình thường.'
+                    : 'Đang tải $count chương ở nền. Có thể mở chương đọc bình thường.',
+              ),
+            ),
+          );
+        }
+        return;
+      }
+      if (!mounted) return;
       final msg = StoryDownloader.state.value?.message;
       if (msg != null) {
         ScaffoldMessenger.of(context)
@@ -301,6 +354,86 @@ class _TocScreenState extends ConsumerState<TocScreen> {
     });
   }
 
+  Future<void> _addToLibraryFromToc() async {
+    if (_savingLib || _chapters.isEmpty) return;
+    if (_inLibrary) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Đã nằm trong thư viện')));
+      return;
+    }
+    setState(() => _savingLib = true);
+    try {
+      final db = ref.read(appDbProvider);
+      final title = (_title != null && _title!.trim().isNotEmpty)
+          ? _title!.trim()
+          : (Uri.tryParse(widget.storyUrl)?.pathSegments.lastOrNull ??
+                'Truyện đã lưu');
+      final lastUrl = widget.currentChapterUrl ?? _chapters.first.url;
+      await db.upsertLibrary(
+        storyUrl: widget.storyUrl,
+        title: title,
+        lastChapterUrl: lastUrl,
+      );
+      if (_chapters.isNotEmpty) {
+        final latest = _chapters.last;
+        await db.setLatestChapter(widget.storyUrl, latest.url, latest.title);
+      }
+      if (!mounted) return;
+      setState(() => _inLibrary = true);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Đã lưu "$title" vào thư viện')));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không lưu được: ${friendlyError(e)}')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _savingLib = false);
+    }
+  }
+
+  Future<void> _jumpDialog() async {
+    if (_chapters.isEmpty) return;
+    final ctrl = TextEditingController();
+    final target = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Nhảy tới chương'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          decoration: InputDecoration(
+            hintText: 'Nhập số thứ tự (1 – ${_chapters.length})',
+          ),
+          onSubmitted: (v) => Navigator.pop(ctx, int.tryParse(v.trim())),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Huỷ'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, int.tryParse(ctrl.text.trim())),
+            child: const Text('Đi tới'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (target == null || !mounted || !_scroll.hasClients) return;
+    // Tìm theo số chương hiển thị trước; không khớp thì dùng chỉ số thứ tự.
+    var ci = _numbers.indexOf(target);
+    if (ci < 0) ci = (target - 1).clamp(0, _chapters.length - 1);
+    final vi = _view.indexOf(ci);
+    if (vi < 0) return;
+    _scroll.jumpTo(
+      (vi * _row - _row).clamp(0.0, _scroll.position.maxScrollExtent),
+    );
+  }
+
   String _label(int i) =>
       TocScreen.chapterLabel(_chapters[i].title, _numbers[i]);
 
@@ -370,11 +503,31 @@ class _TocScreenState extends ConsumerState<TocScreen> {
         ),
         actions: [
           IconButton(
+            icon: const Icon(Icons.pin_outlined),
+            tooltip: 'Nhảy tới chương',
+            onPressed: _chapters.isEmpty ? null : _jumpDialog,
+          ),
+          IconButton(
             icon: Icon(_desc ? Icons.arrow_downward : Icons.arrow_upward),
             tooltip: 'Đảo thứ tự chương',
             onPressed: _chapters.isEmpty ? null : _toggleSort,
           ),
           if (!widget.storyUrl.startsWith('book:')) ...[
+            IconButton(
+              icon: _savingLib
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Icon(
+                      _inLibrary ? Icons.bookmark : Icons.bookmark_add_outlined,
+                    ),
+              tooltip: _inLibrary ? 'Đã trong thư viện' : 'Lưu vào thư viện',
+              onPressed: _loading || _savingLib || _chapters.isEmpty
+                  ? null
+                  : _addToLibraryFromToc,
+            ),
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'Làm mới mục lục',
@@ -394,10 +547,19 @@ class _TocScreenState extends ConsumerState<TocScreen> {
               enabled: !_downloading,
               onSelected: _downloadAhead,
               itemBuilder: (_) => const [
-                PopupMenuItem(value: -1, child: Text('Tải cả truyện')),
+                PopupMenuItem(
+                  value: -1,
+                  child: Text('Tải cả truyện (chạy nền)'),
+                ),
                 PopupMenuItem(value: 5, child: Text('Tải 5 chương tiếp')),
-                PopupMenuItem(value: 50, child: Text('Tải 50 chương tiếp')),
-                PopupMenuItem(value: 100, child: Text('Tải 100 chương tiếp')),
+                PopupMenuItem(
+                  value: 50,
+                  child: Text('Tải 50 chương tiếp (chạy nền)'),
+                ),
+                PopupMenuItem(
+                  value: 100,
+                  child: Text('Tải 100 chương tiếp (chạy nền)'),
+                ),
               ],
             ),
           ],
@@ -536,6 +698,9 @@ class _TocScreenState extends ConsumerState<TocScreen> {
                               final isRead =
                                   !isCurrent &&
                                   _opened.contains(TocScreen.normUrl(c.url));
+                              final isCached = _cached.contains(
+                                TocScreen.normUrl(c.url),
+                              );
                               return ListTile(
                                 dense: true,
                                 title: Text(
@@ -557,31 +722,51 @@ class _TocScreenState extends ConsumerState<TocScreen> {
                                               )
                                             : null),
                                 ),
-                                trailing:
-                                    _cached.contains(TocScreen.normUrl(c.url))
-                                    ? const Icon(
-                                        Icons.offline_pin,
-                                        size: 18,
-                                        color: Colors.green,
-                                      )
-                                    : (isRead
-                                          ? Icon(
-                                              Icons.check_circle_outline,
-                                              size: 18,
-                                              color: Theme.of(context)
-                                                  .colorScheme
-                                                  .outline,
-                                            )
-                                          : null),
-                                onTap: () => Navigator.pushReplacement(
-                                  context,
-                                  MaterialPageRoute(
+                                trailing: (!isRead && !isCached)
+                                    ? null
+                                    : Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (isRead)
+                                            Tooltip(
+                                              message: 'Đã đọc',
+                                              child: Icon(
+                                                Icons.check_circle_outline,
+                                                size: 17,
+                                                color: Theme.of(context)
+                                                    .colorScheme
+                                                    .outline,
+                                              ),
+                                            ),
+                                          if (isRead && isCached)
+                                            const SizedBox(width: 4),
+                                          if (isCached)
+                                            const Tooltip(
+                                              message: 'Đã tải sẵn trong máy',
+                                              child: Icon(
+                                                Icons.offline_pin,
+                                                size: 17,
+                                                color: Colors.green,
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                onTap: () {
+                                  final route = MaterialPageRoute(
                                     builder: (_) => ReaderScreen(
                                       url: c.url,
                                       storyUrl: widget.storyUrl,
+                                      storyTitle: _title,
                                     ),
-                                  ),
-                                ),
+                                  );
+                                  if (widget.fromOutsideReader) {
+                                    Navigator.push(context, route).then((_) {
+                                      if (mounted) _load();
+                                    });
+                                  } else {
+                                    Navigator.pushReplacement(context, route);
+                                  }
+                                },
                               );
                             },
                           ),

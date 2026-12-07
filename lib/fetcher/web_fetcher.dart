@@ -794,7 +794,31 @@ class WebFetcher {
             }
           } catch (_) {}
         }
-        if (!done) finish(null, ChallengeException());
+        if (!done) {
+          var isChallenge = true;
+          try {
+            final probe = await controller.evaluateJavascript(
+              source: '''
+(function(){
+  const t = (document.title || '').toLowerCase();
+  const h = (document.body ? document.body.innerHTML : '').toLowerCase();
+  if (t.includes('just a moment') || t.includes('attention required') ||
+      t.includes('verify') || t.includes('security check') ||
+      h.includes('cf-browser-verification') || h.includes('cf-turnstile') ||
+      h.includes('g-recaptcha') || h.includes('hcaptcha')) {
+    return 'challenge';
+  }
+  return 'empty';
+})()
+''',
+            );
+            if (probe == 'empty') isChallenge = false;
+          } catch (_) {}
+          finish(
+            null,
+            isChallenge ? ChallengeException() : EmptyExtractException(),
+          );
+        }
       },
       onReceivedError: (controller, request, error) {
         if (request.isForMainFrame == true) {

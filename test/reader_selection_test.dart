@@ -126,6 +126,8 @@ class FakeTtsPlayer extends ChangeNotifier implements TtsPlayer {
   @override
   bool loading = false;
   @override
+  bool synthesizing = false;
+  @override
   String? lastError;
   @override
   DateTime? sleepAt;

@@ -21,6 +21,9 @@ Future<void> main() async {
   final repo = AdapterRepository([]);
   final db = AppDb();
   await SourceRegistry.restoreInstalled(db, repo);
+  appThemeModeNotifier.value = parseAppThemeMode(
+    await db.getSetting('appThemeMode'),
+  );
   final fetcher = WebFetcher();
   final prefetcher = ChapterPrefetcher(
     db: db,
@@ -79,24 +82,27 @@ class StoryReaderApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Story Reader',
-      debugShowCheckedModeBanner: false,
-      // Nền tối toàn app đi theo cài đặt hệ thống; màn đọc vẫn tự quản
-      // 3 lựa chọn riêng (sáng/tối/vàng) nên không bị ảnh hưởng.
-      theme: ThemeData(
-        useMaterial3: true,
-        colorSchemeSeed: Colors.brown,
-        brightness: Brightness.light,
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: appThemeModeNotifier,
+      builder: (context, mode, _) => MaterialApp(
+        title: 'Story Reader',
+        debugShowCheckedModeBanner: false,
+        // Giao diện toàn app đi theo cài đặt chung (Hệ thống/Sáng/Tối); màn đọc
+        // vẫn tự quản 3 lựa chọn riêng (sáng/tối/vàng) nên không bị ảnh hưởng.
+        theme: ThemeData(
+          useMaterial3: true,
+          colorSchemeSeed: Colors.brown,
+          brightness: Brightness.light,
+        ),
+        darkTheme: ThemeData(
+          useMaterial3: true,
+          colorSchemeSeed: Colors.brown,
+          brightness: Brightness.dark,
+        ),
+        themeMode: mode,
+        navigatorObservers: [routeObserver],
+        home: const HomeScreen(),
       ),
-      darkTheme: ThemeData(
-        useMaterial3: true,
-        colorSchemeSeed: Colors.brown,
-        brightness: Brightness.dark,
-      ),
-      themeMode: ThemeMode.system,
-      navigatorObservers: [routeObserver],
-      home: const HomeScreen(),
     );
   }
 }

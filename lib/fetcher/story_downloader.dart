@@ -53,11 +53,16 @@ class StoryDownloader {
   static String resumeKey(String storyUrl) => 'storyDlResume:$storyUrl';
 
   /// Trả false khi đang tải truyện khác hoặc chưa có mục lục để tải.
+  /// [maxCount] != null: chỉ tải N chương tính từ [fromChapterUrl] (hoặc từ đầu
+  /// mục lục nếu chưa biết chương hiện tại) thay vì tải cả truyện; vẫn chạy nền
+  /// không chết khi người dùng rời màn Mục lục.
   static Future<bool> start({
     required AppDb db,
     required WebFetcher fetcher,
     required AdapterRepository adapters,
     required String storyUrl,
+    String? fromChapterUrl,
+    int? maxCount,
     Duration gap = const Duration(seconds: 5),
   }) async {
     if (running) return false;
@@ -82,27 +87,45 @@ class StoryDownloader {
         }
       }
     } catch (_) {}
-    final resume =
-        int.tryParse(await db.getSetting(resumeKey(storyUrl)) ?? '') ?? 0;
-    // Đã chạy xong lần trước thì lượt mới quét lại từ đầu; chương đã có chỉ
-    // được ghim lại, không tải mạng lại.
-    var i = (resume >= 0 && resume < toc.length) ? resume : 0;
+
+    final isPartial = maxCount != null && maxCount > 0;
+    var startIdx = 0;
+    if (isPartial) {
+      if (fromChapterUrl != null) {
+        final cur = normalizeChapterUrl(fromChapterUrl);
+        final found = toc.indexWhere((c) => normalizeChapterUrl(c.url) == cur);
+        if (found >= 0) startIdx = found;
+      }
+    } else {
+      final resume =
+          int.tryParse(await db.getSetting(resumeKey(storyUrl)) ?? '') ?? 0;
+      startIdx = (resume >= 0 && resume < toc.length) ? resume : 0;
+    }
+
+    final endIdx = isPartial
+        ? (startIdx + maxCount).clamp(0, toc.length)
+        : toc.length;
+    final totalCount = isPartial ? (endIdx - startIdx) : toc.length;
+
     _cancel = false;
     state.value = StoryDownloadState(
       storyUrl: storyUrl,
       title: title,
-      done: i,
-      total: toc.length,
+      done: isPartial ? 0 : startIdx,
+      total: totalCount,
     );
 
+    var i = startIdx;
+    var covered = 0;
     var fetched = 0;
+    var already = 0;
     var fail = 0;
     var streak = 0;
     var challenges = 0;
     var pace = gap;
     String? lastErr;
 
-    while (i < toc.length && !_cancel) {
+    while (i < endIdx && !_cancel) {
       final url = toc[i].url;
       try {
         final cached = await db.getCachedChapter(url);
@@ -116,17 +139,21 @@ class StoryDownloader {
           final c = await fetcher.fetchChapter(url, adapter);
           await db.cacheChapter(await db.fillNav(c));
           fetched++;
+        } else {
+          already++;
         }
         await db.pinChapter(url);
         streak = 0;
         i++;
-        await db.setSetting(resumeKey(storyUrl), '$i');
-        state.value = state.value?.copyWith(done: i);
+        covered++;
+        if (!isPartial) {
+          await db.setSetting(resumeKey(storyUrl), '$i');
+        }
+        state.value = state.value?.copyWith(done: isPartial ? covered : i);
       } on ChallengeException {
         challenges++;
-        lastErr = 'trang chặn bot';
+        lastErr = 'trang chặn truy cập tự động';
         if (challenges >= 8) break;
-        // Bị chặn theo số lượt: nghỉ dài hơn rồi thử lại đúng chương.
         pace = Duration(seconds: (pace.inSeconds + 2).clamp(5, 15).toInt());
         if (!await _pause(const Duration(seconds: 60))) break;
       } catch (e) {
@@ -134,16 +161,32 @@ class StoryDownloader {
         lastErr = friendlyError(e);
         if (++streak >= 3) break;
         i++;
-        await db.setSetting(resumeKey(storyUrl), '$i');
+        covered++;
+        if (!isPartial) {
+          await db.setSetting(resumeKey(storyUrl), '$i');
+        }
         if (!await _pause(pace)) break;
       }
     }
 
     final stop = _cancel;
     _cancel = false;
-    final done = state.value?.done ?? i;
+    final done = state.value?.done ?? (isPartial ? covered : i);
     final String msg;
-    if (stop) {
+    if (isPartial) {
+      final err = fail > 0 ? ', $fail lỗi: ${lastErr ?? ''}' : '';
+      if (stop) {
+        msg = fetched > 0
+            ? 'Đã huỷ, tải được $fetched chương$err'
+            : 'Đã huỷ$err';
+      } else if (fetched == 0 && already > 0 && fail == 0) {
+        msg = 'Đã có đủ $already chương trong máy';
+      } else if (already > 0 && fetched > 0) {
+        msg = 'Đã xong $covered chương, tải mới $fetched$err';
+      } else {
+        msg = 'Đã tải $fetched chương$err';
+      }
+    } else if (stop) {
       msg = 'Đã dừng ở chương $done/${toc.length}';
     } else if (i >= toc.length) {
       await db.setSetting(resumeKey(storyUrl), '');

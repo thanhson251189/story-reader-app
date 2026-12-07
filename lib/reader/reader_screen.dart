@@ -293,7 +293,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   String _fontId = ReaderFonts.systemId;
   String _theme = 'light';
   int _prefetchCount = 3;
-  bool _volPage = true;
+  // Tắt mặc định để không bất ngờ chiếm phím chỉnh âm lượng điện thoại của
+  // người mới mở app; người thích dùng phím cứng tự bật trong Cài đặt đọc.
+  bool _volPage = false;
   static const _volChannel = MethodChannel('story_reader/volume_keys');
   bool _volKeysEnabled = false;
 
@@ -373,7 +375,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           1,
           5,
         );
-    _volPage = (await db.getSetting('volPageTurn') ?? '1') == '1';
+    _volPage = (await db.getSetting('volPageTurn') ?? '0') == '1';
     if (mounted) setState(() {});
     _syncVolKeys();
     await _load(widget.url);
@@ -635,7 +637,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = friendlyError(e);
+        _error = friendlyError(e, interactive: true);
       });
     }
   }
@@ -681,13 +683,19 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         (_tocIndex == null ? null : _tocIndex! + 1);
   }
 
-  /// Dòng số chương ở thanh trên/dưới: "1234/1350", không có mục lục thì chỉ
-  /// "1234". Bỏ chữ "Chương" để cỡ chữ hệ thống lớn không cắt mất con số.
+  /// Dòng đầu trên thanh tiêu đề màn đọc: kèm tên truyện (nếu biết) và chữ
+  /// "Chương 1234/1350" rõ nghĩa thay vì chỉ con số trơ trọi.
   String? _chapterLine(ChapterContent c) {
     final n = _chapterNumber(c);
-    if (n == null) return null;
     final total = _tocTotal;
-    return total != null && n <= total ? '$n/$total' : '$n';
+    final numPart = n == null
+        ? null
+        : (total != null && n <= total ? 'Chương $n/$total' : 'Chương $n');
+    final story = widget.storyTitle?.trim() ?? '';
+    if (story.isNotEmpty && numPart != null) return '$story · $numPart';
+    if (numPart != null) return numPart;
+    if (story.isNotEmpty) return story;
+    return null;
   }
 
   bool get _atTocEnd {
@@ -792,8 +800,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) =>
-            TocScreen(storyUrl: _storyUrlOf(c.url), currentChapterUrl: c.url),
+        builder: (_) => TocScreen(
+          storyUrl: _storyUrlOf(c.url),
+          currentChapterUrl: c.url,
+          storyTitle: widget.storyTitle,
+        ),
       ),
     );
   }
@@ -1016,6 +1027,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
             adapter,
             names[adapter.domain] ?? adapter.domain,
           );
+          if (mounted) _load(url, useCache: false);
         },
         child: const Text('Đăng nhập nguồn'),
       ),
@@ -1801,8 +1813,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     final (bg, fg) = _themes[_theme] ?? _themes['light']!;
     final c = _content;
     final chapterLine = c == null ? null : _chapterLine(c);
-    final chapterName =
-        c == null ? '' : ReaderScreen.chapterRest(c.title);
+    final chapterName = c == null ? '' : ReaderScreen.chapterRest(c.title);
     final isPlayingThis = _player.playing && _player.chapter?.url == c?.url;
     final showBottom = c != null && (_chromeVisible || isPlayingThis);
     return Scaffold(
@@ -1846,18 +1857,28 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               actions: [
                 if (c != null)
                   IconButton(
+                    visualDensity: VisualDensity.compact,
                     icon: const Icon(Icons.search),
                     onPressed: _loading ? null : _openSearch,
                     tooltip: 'Tìm trong chương',
                   ),
                 if (c != null)
                   IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.text_fields),
+                    onPressed: _openSettings,
+                    tooltip: 'Cỡ chữ & giao diện',
+                  ),
+                if (c != null)
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
                     icon: const Icon(Icons.list),
                     onPressed: _openToc,
                     tooltip: 'Mục lục',
                   ),
                 if (c != null && !c.url.startsWith('book:'))
                   IconButton(
+                    visualDensity: VisualDensity.compact,
                     icon: _addingToLib
                         ? const SizedBox(
                             width: 20,
@@ -1866,8 +1887,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                           )
                         : Icon(
                             _inLibrary
-                                ? Icons.bookmark
-                                : Icons.bookmark_add_outlined,
+                                ? Icons.library_add_check
+                                : Icons.library_add_outlined,
                           ),
                     onPressed: _addingToLib ? null : _addToLibrary,
                     tooltip: _inLibrary
@@ -1975,25 +1996,72 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                     ),
                     IconButton(
                       icon: const Icon(Icons.fast_rewind),
-                      color: fg,
+                      color: _skipEnabled ? fg : fg.withValues(alpha: 0.35),
                       iconSize: 26,
-                      onPressed: _skipEnabled ? _player.skipPrev : null,
+                      onPressed: _loading
+                          ? null
+                          : () {
+                              if (_skipEnabled) {
+                                _player.skipPrev();
+                              } else {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Bấm nút Nghe ở giữa trước để dùng tua câu.',
+                                    ),
+                                    duration: Duration(seconds: 2),
+                                  ),
+                                );
+                              }
+                            },
                       tooltip: 'Câu trước',
                     ),
                     IconButton(
-                      icon: Icon(
-                        isPlayingThis ? Icons.pause_circle : Icons.play_circle,
-                      ),
+                      icon:
+                          (isPlayingThis && _player.synthesizing) ||
+                              (_player.loading && _player.chapter?.url == c.url)
+                          ? SizedBox(
+                              width: 30,
+                              height: 30,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.5,
+                                color: fg,
+                              ),
+                            )
+                          : Icon(
+                              isPlayingThis
+                                  ? Icons.pause_circle
+                                  : Icons.play_circle,
+                            ),
                       color: fg,
                       iconSize: 40,
                       onPressed: _loading ? null : _togglePlay,
-                      tooltip: isPlayingThis ? 'Tạm dừng đọc' : 'Nghe đọc',
+                      tooltip: isPlayingThis
+                          ? (_player.synthesizing
+                                ? 'Đang tạo giọng đọc… (bấm để dừng)'
+                                : 'Tạm dừng đọc')
+                          : 'Nghe đọc',
                     ),
                     IconButton(
                       icon: const Icon(Icons.fast_forward),
-                      color: fg,
+                      color: _skipEnabled ? fg : fg.withValues(alpha: 0.35),
                       iconSize: 26,
-                      onPressed: _skipEnabled ? _player.skipNext : null,
+                      onPressed: _loading
+                          ? null
+                          : () {
+                              if (_skipEnabled) {
+                                _player.skipNext();
+                              } else {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Bấm nút Nghe ở giữa trước để dùng tua câu.',
+                                    ),
+                                    duration: Duration(seconds: 2),
+                                  ),
+                                );
+                              }
+                            },
                       tooltip: 'Câu sau',
                     ),
                     IconButton(
@@ -2053,14 +2121,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                     FilledButton.tonal(
                       // Cài xong nguồn ở màn đó thì quay lại thử mở luôn,
                       // khỏi bắt bấm Thử lại thêm lần nữa.
-                      onPressed: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => const SourcesScreen(),
-                        ),
-                      ).then((_) {
-                        if (mounted) _load(failed, useCache: false);
-                      }),
+                      onPressed: () =>
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const SourcesScreen(),
+                            ),
+                          ).then((_) {
+                            if (mounted) _load(failed, useCache: false);
+                          }),
                       child: const Text('Mở Nguồn truyện'),
                     ),
                   ...?_loginButton(),
@@ -2329,17 +2398,22 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         behavior: HitTestBehavior.opaque,
         onTapDown: (_) => onTap(),
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 7),
+          padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 2),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(icon, size: 18),
               const SizedBox(height: 2),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.clip,
-                style: Theme.of(context).textTheme.bodySmall,
+              MediaQuery.withClampedTextScaling(
+                maxScaleFactor: 1.15,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
               ),
             ],
           ),
@@ -2493,10 +2567,53 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               shrinkWrap: true,
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-                  child: Text(
-                    'Đoạn đã đánh dấu',
-                    style: Theme.of(ctx).textTheme.titleMedium,
+                  padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Đoạn đã đánh dấu',
+                          style: Theme.of(ctx).textTheme.titleMedium,
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () async {
+                          final idx = _visibleParaIndex().clamp(
+                            0,
+                            c.paragraphs.isEmpty ? 0 : c.paragraphs.length - 1,
+                          );
+                          if (c.paragraphs.isEmpty) return;
+                          final para = c.paragraphs[idx];
+                          final added = await db.toggleBookmark(
+                            storyUrl: storyUrl,
+                            chapterUrl: c.url,
+                            chapterTitle: c.title,
+                            paraIndex: idx,
+                            snippet: para.length > 140
+                                ? '${para.substring(0, 140)}…'
+                                : para,
+                          );
+                          final fresh = await db.getBookmarks(storyUrl);
+                          items
+                            ..clear()
+                            ..addAll(fresh);
+                          if (ctx.mounted) setSheet(() {});
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  added
+                                      ? 'Đã đánh dấu đoạn ${idx + 1}'
+                                      : 'Đã bỏ đánh dấu đoạn ${idx + 1}',
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                        label: const Text('Đánh dấu chỗ đang đọc'),
+                      ),
+                    ],
                   ),
                 ),
                 if (items.isEmpty)
@@ -2575,8 +2692,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     String chunkText,
     Color fg,
   ) {
-    final styleKey =
-        '$_fontId|$_fontSize|$_lineHeight|${fg.toARGB32()}';
+    final styleKey = '$_fontId|$_fontSize|$_lineHeight|${fg.toARGB32()}';
     var base = _paraBaseCache;
     if (base == null ||
         !identical(c, _paraBaseContent) ||

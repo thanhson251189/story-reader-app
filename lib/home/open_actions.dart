@@ -29,25 +29,28 @@ String normalizeWebLink(String raw) {
 }
 
 class _ProbeDialog extends StatelessWidget {
-  const _ProbeDialog();
+  final VoidCallback onCancel;
+  const _ProbeDialog({required this.onCancel});
 
   @override
   Widget build(BuildContext context) {
-    return const AlertDialog(
-      content: Row(
+    return AlertDialog(
+      content: const Row(
         children: [
           CircularProgressIndicator(),
           SizedBox(width: 16),
           Expanded(child: Text('Đang nhận diện trang…')),
         ],
       ),
+      actions: [TextButton(onPressed: onCancel, child: const Text('Huỷ'))],
     );
   }
 }
 
 /// Dán link từ hộp thoại: nhận cả link chương lẫn link trang truyện. Link
-/// chương mở thẳng màn đọc; link truyện mở mục lục để chọn chương (trước đây
-/// dán link truyện bị coi là chương, chờ hơn 10 giây rồi báo "chặn bot").
+/// chương mở thẳng màn đọc; link truyện mở mục lục để chọn chương. Nếu chưa cài
+/// nguồn mà người dùng bấm sang màn Nguồn truyện cài xong thì tự mở tiếp link
+/// vừa dán, không bắt dán lại từ đầu.
 Future<void> openPastedLink(BuildContext context, String raw) async {
   final url = normalizeWebLink(raw);
   if (url.startsWith('book:')) {
@@ -72,24 +75,39 @@ Future<void> openPastedLink(BuildContext context, String raw) async {
   if (repo.forUrl(url) == null) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: const Text('Trang này chưa có nguồn trong app'),
+        content: const Text('Trang này chưa cài nguồn trong app'),
         action: SnackBarAction(
-          label: 'Nguồn truyện',
-          onPressed: () => Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const SourcesScreen()),
-          ),
+          label: 'Cài nguồn',
+          onPressed: () async {
+            await Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const SourcesScreen()),
+            );
+            if (context.mounted && repo.forUrl(url) != null) {
+              await openPastedLink(context, url);
+            }
+          },
         ),
       ),
     );
     return;
   }
-  final nav = Navigator.of(context);
+  var cancelled = false;
+  var dialogOpen = true;
   showDialog<void>(
     context: context,
-    barrierDismissible: false,
-    builder: (_) => const PopScope(canPop: false, child: _ProbeDialog()),
-  );
+    barrierDismissible: true,
+    builder: (dlgCtx) => _ProbeDialog(
+      onCancel: () {
+        cancelled = true;
+        dialogOpen = false;
+        Navigator.of(dlgCtx).pop();
+      },
+    ),
+  ).then((_) {
+    cancelled = true;
+    dialogOpen = false;
+  });
   DiscoverPage page;
   try {
     page = await DiscoverOpener(
@@ -99,8 +117,11 @@ Future<void> openPastedLink(BuildContext context, String raw) async {
   } catch (e) {
     page = DiscoverPage.failed(url, friendlyError(e));
   }
-  if (!context.mounted) return;
-  if (nav.canPop()) nav.pop();
+  if (!context.mounted || cancelled) return;
+  if (dialogOpen) {
+    dialogOpen = false;
+    Navigator.of(context, rootNavigator: true).pop();
+  }
   final chapter = page.chapter;
   if (chapter != null) {
     await Navigator.push(
@@ -115,7 +136,13 @@ Future<void> openPastedLink(BuildContext context, String raw) async {
   if (page.story != null) {
     await Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => TocScreen(storyUrl: url)),
+      MaterialPageRoute(
+        builder: (_) => TocScreen(
+          storyUrl: url,
+          storyTitle: page.story!.title,
+          fromOutsideReader: true,
+        ),
+      ),
     );
     return;
   }
@@ -194,55 +221,85 @@ Future<void> showPasteLinkDialog(BuildContext context) async {
 }
 
 /// Chọn file EPUB/MOBI/FB2/TXT, nhập vào máy, rồi mở chương đầu.
-/// Hộp thoại chặn thao tác lúc đang đọc file — file lớn trên máy yếu mất vài giây.
 Future<void> pickAndImportBook(BuildContext context, AppDb db) async {
   PlatformFile? picked;
   try {
-    picked = await FilePicker.pickFile(type: FileType.any);
-  } catch (e) {
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Không mở được trình chọn file: $e')),
-      );
+    picked = await FilePicker.pickFile(
+      type: FileType.custom,
+      allowedExtensions: const ['epub', 'mobi', 'azw', 'azw3', 'fb2', 'txt'],
+    );
+  } catch (_) {
+    // Một số trình quản lý file Android cũ không hỗ trợ lọc đuôi tuỳ chỉnh:
+    // rơi về chọn mọi loại file để không kẹt người dùng.
+    try {
+      picked = await FilePicker.pickFile(type: FileType.any);
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Không mở được trình chọn file: ${friendlyError(e)}'),
+          ),
+        );
+      }
+      return;
     }
-    return;
   }
   final path = picked?.path;
   if (path == null || !context.mounted) return;
+  var cancelled = false;
+  var dialogOpen = true;
   showDialog<void>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => const PopScope(
-      canPop: false,
-      child: AlertDialog(
-        content: Row(
-          children: [
-            CircularProgressIndicator(),
-            SizedBox(width: 16),
-            Expanded(child: Text('Đang nhập sách...')),
-          ],
-        ),
+    builder: (dlgCtx) => AlertDialog(
+      content: const Row(
+        children: [
+          CircularProgressIndicator(),
+          SizedBox(width: 16),
+          Expanded(child: Text('Đang nhập sách...')),
+        ],
       ),
+      actions: [
+        TextButton(
+          onPressed: () {
+            cancelled = true;
+            dialogOpen = false;
+            Navigator.of(dlgCtx).pop();
+          },
+          child: const Text('Ẩn'),
+        ),
+      ],
     ),
-  );
+  ).then((_) => dialogOpen = false);
   try {
     final result = await BookImporter(db).importFile(path);
-    if (context.mounted) Navigator.of(context).pop();
+    if (context.mounted && dialogOpen) {
+      dialogOpen = false;
+      Navigator.of(context, rootNavigator: true).pop();
+    }
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('Đã nhập "${result.title}" (${result.chapters} chương)'),
       ),
     );
+    if (cancelled) return;
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => ReaderScreen(url: '${result.storyUrl}:0'),
+        builder: (_) => ReaderScreen(
+          url: '${result.storyUrl}:0',
+          storyUrl: result.storyUrl,
+          storyTitle: result.title,
+        ),
       ),
     );
   } catch (e) {
     if (context.mounted) {
-      Navigator.of(context).pop();
+      if (dialogOpen) {
+        dialogOpen = false;
+        Navigator.of(context, rootNavigator: true).pop();
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Nhập sách lỗi: ${friendlyError(e)}')),
       );

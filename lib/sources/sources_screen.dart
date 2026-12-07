@@ -226,8 +226,8 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
     }
   }
 
-  /// Mở từ Cài đặt: dòng nguồn không "Mở" sang Khám phá được, nên chạm dòng
-  /// hiện bảng thao tác thay vì im lặng.
+  /// Mở từ nơi khác ngoài Khám phá: chạm dòng nguồn hiện bảng thao tác kèm
+  /// lựa chọn "Khám phá nguồn này" để người dùng đi xem truyện được ngay.
   Future<void> _showSourceActions(
     SourceEntry e,
     SourceAdapter adapter,
@@ -244,6 +244,11 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
               subtitle: Text('https://${e.domain}'),
             ),
             const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.explore_outlined),
+              title: const Text('Khám phá nguồn này'),
+              onTap: () => Navigator.pop(ctx, 'explore'),
+            ),
             if (adapter.loginUrl != null)
               ListTile(
                 leading: const Icon(Icons.login),
@@ -265,13 +270,24 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
       ),
     );
     if (!mounted || action == null) return;
-    if (action == 'login') {
+    if (action == 'explore') {
+      _exploreDomain(e.domain);
+    } else if (action == 'login') {
       openSourceLogin(context, adapter, name);
     } else if (action == 'rename') {
       _rename(e);
     } else if (action == 'delete') {
       _confirmDelete(e);
     }
+  }
+
+  void _exploreDomain(String domain) {
+    if (widget.openInDiscover) {
+      Navigator.pop(context, domain);
+      return;
+    }
+    jumpToDiscoverDomain.value = domain;
+    Navigator.of(context).popUntil((r) => r.isFirst);
   }
 
   Future<void> _rename(SourceEntry e) async {
@@ -410,8 +426,7 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  _error ??
-                      'Chưa tải được danh sách nguồn. Kiểm tra mạng rồi thử lại.',
+                  _error ?? 'Chưa tải được danh sách nguồn. Kiểm tra mạng rồi thử lại.',
                   style: TextStyle(
                     color: _error == null
                         ? null
@@ -426,9 +441,7 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
                 ),
               ],
             ),
-          if (!_loading &&
-              _entries.isNotEmpty &&
-              _visible.isEmpty)
+          if (!_loading && _entries.isNotEmpty && _visible.isEmpty)
             Text(
               _filter == _Filter.installed
                   ? 'Chưa cài nguồn nào.'
@@ -471,7 +484,7 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
         onPressed: _updatingAll || _busyId != null ? null : _checkAppUpdate,
       );
     } else if (adapter == null) {
-      label = 'Mới';
+      label = 'Chưa cài';
       action = FilledButton.tonal(
         onPressed: _busyId == null ? () => _install(e) : null,
         child: _busyId == e.id
@@ -490,8 +503,6 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
       );
     } else {
       label = 'Đã cài v${adapter.version}';
-      // Dòng đã cài tự mở khi chạm nên không cần nút "Mở" riêng: nút này
-      // cộng icon đầu dòng ăn hết chỗ của địa chỉ nguồn khi chữ hệ thống lớn.
     }
     final menu = adapter == null
         ? null
@@ -499,7 +510,9 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
             enabled: _busyId == null && !_updatingAll,
             tooltip: 'Tùy chọn nguồn',
             onSelected: (v) {
-              if (v == 'rename') {
+              if (v == 'explore') {
+                _exploreDomain(e.domain);
+              } else if (v == 'rename') {
                 _rename(e);
               } else if (v == 'login') {
                 openSourceLogin(context, adapter, name);
@@ -508,6 +521,10 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
               }
             },
             itemBuilder: (_) => [
+              const PopupMenuItem(
+                value: 'explore',
+                child: Text('Khám phá nguồn này'),
+              ),
               if (adapter.loginUrl != null)
                 const PopupMenuItem(value: 'login', child: Text('Đăng nhập')),
               const PopupMenuItem(value: 'rename', child: Text('Đổi tên')),

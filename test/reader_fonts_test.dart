@@ -153,7 +153,10 @@ class _FakeAppDb extends AppDb {
   Future<ChapterContent> fillNav(ChapterContent c) async => c;
 
   @override
-  Future<void> cacheChapter(ChapterContent c, {bool touchFetchedAt = true}) async {
+  Future<void> cacheChapter(
+    ChapterContent c, {
+    bool touchFetchedAt = true,
+  }) async {
     cache[c.url] = c;
   }
 
@@ -190,6 +193,8 @@ class _FakeTtsPlayer extends ChangeNotifier implements TtsPlayer {
   bool playing = false;
   @override
   bool loading = false;
+  @override
+  bool synthesizing = false;
   @override
   String? lastError;
   @override

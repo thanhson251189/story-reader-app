@@ -1,14 +1,17 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../adapters/adapter_repository.dart';
 import '../core/errors.dart';
 import '../core/models.dart';
 import '../core/providers.dart';
 import '../fetcher/web_fetcher.dart';
 import '../reader/reader_screen.dart';
+import '../reader/toc_screen.dart';
 import '../sources/registry.dart';
 import '../sources/source_login_screen.dart';
 import '../sources/sources_screen.dart';
@@ -40,13 +43,52 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
   bool _pageLoading = true;
   bool _opening = false;
   bool _hideAdult = false;
+  bool _installingDefaults = false;
   Set<String> _adultDomains = {};
   Map<String, String> _names = {};
+  late final AdapterRepository _adapterRepo;
 
   @override
   void initState() {
     super.initState();
+    _adapterRepo = ref.read(adapterRepoProvider);
+    _adapterRepo.addListener(_onAdaptersChanged);
     _loadPreferred();
+  }
+
+  void _onAdaptersChanged() {
+    if (!mounted) return;
+    setState(() {});
+    unawaited(_refreshNames());
+  }
+
+  @override
+  void dispose() {
+    _adapterRepo.removeListener(_onAdaptersChanged);
+    super.dispose();
+  }
+
+  Future<void> _quickInstallDefaults() async {
+    if (_installingDefaults) return;
+    setState(() => _installingDefaults = true);
+    try {
+      final res = await SourceRegistry(
+        ref.read(appDbProvider),
+        ref.read(adapterRepoProvider),
+      ).installDefaultSources();
+      if (!mounted) return;
+      if (res.installed > 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Đã cài ${res.installed} nguồn truyện')),
+        );
+      } else if (res.errors.isNotEmpty) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(res.errors.first)));
+      }
+      await _loadPreferred();
+    } finally {
+      if (mounted) setState(() => _installingDefaults = false);
+    }
   }
 
   Future<void> _loadPreferred() async {
@@ -108,7 +150,9 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
       final overrides = await loadAdapterNames(db);
       final cache = await db.getSetting('registryIndexCache');
       if (mounted) {
-        setState(() => _names = SourceRegistry.namesFromCache(cache, overrides));
+        setState(
+          () => _names = SourceRegistry.namesFromCache(cache, overrides),
+        );
       }
     } catch (_) {}
   }
@@ -165,10 +209,60 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
   Future<void> _openInApp() async {
     final web = _web;
     if (web == null || _opening) return;
-    final current = (await web.getUrl())?.toString();
+    final current = (await web.getUrl())?.toString() ?? _url;
     if (current == null || current.isEmpty) return;
     setState(() => _opening = true);
     try {
+      // Thử đọc trực tiếp DOM trang WebView đang hiển thị trước để không phải
+      // mở thêm 2 WebView chạy ngầm tải lại trang mà người dùng vừa chờ tải xong.
+      final adapter = ref.read(adapterRepoProvider).forUrl(current);
+      if (adapter != null) {
+        try {
+          final rawCh = await web.evaluateJavascript(
+            source: WebFetcher.chapterJs(adapter),
+          );
+          if (rawCh is String && rawCh.isNotEmpty) {
+            final ch = WebFetcher.cleanChapter(
+              ChapterContent.fromJson(
+                Map<String, dynamic>.from(
+                  await _tryDecodeMap(rawCh) ?? const {},
+                ),
+              ),
+              adapter,
+            );
+            if (ch.paragraphs.isNotEmpty && mounted) {
+              await Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) =>
+                      ReaderScreen(url: ch.url.isEmpty ? current : ch.url),
+                ),
+              );
+              return;
+            }
+          }
+          // Trang có API mục lục phân trang riêng thì để DiscoverOpener lấy đủ
+          // toàn bộ chương; trang DOM đơn thuần thì bóc luôn tại chỗ.
+          if (adapter.api == null &&
+              adapter.tocApi == null &&
+              adapter.tocPageUrl == null) {
+            final rawSt = await web.evaluateJavascript(
+              source: WebFetcher.storyJs(adapter),
+            );
+            if (rawSt is String && rawSt.isNotEmpty) {
+              final info = WebFetcher.parseStory(
+                Map<String, dynamic>.from(
+                  await _tryDecodeMap(rawSt) ?? const {},
+                ),
+              );
+              if (info.chapters.isNotEmpty && mounted) {
+                await _showStorySheet(DiscoverPage.story(current, info));
+                return;
+              }
+            }
+          }
+        } catch (_) {}
+      }
       final page = await DiscoverOpener(
         fetcher: ref.read(webFetcherProvider),
         repo: ref.read(adapterRepoProvider),
@@ -201,6 +295,15 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
       }
     } finally {
       if (mounted) setState(() => _opening = false);
+    }
+  }
+
+  Future<Map<String, dynamic>?> _tryDecodeMap(String raw) async {
+    try {
+      final d = jsonDecode(raw);
+      return d is Map ? Map<String, dynamic>.from(d) : null;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -241,6 +344,11 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
               title: Text(inLib ? 'Đọc tiếp' : 'Đọc chương đầu'),
               onTap: () => Navigator.pop(ctx, 'read'),
             ),
+            ListTile(
+              leading: const Icon(Icons.list),
+              title: const Text('Chọn chương (Mục lục)'),
+              onTap: () => Navigator.pop(ctx, 'toc'),
+            ),
             if (!inLib)
               ListTile(
                 leading: const Icon(Icons.bookmark_add_outlined),
@@ -265,6 +373,20 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
         MaterialPageRoute(
           builder: (_) =>
               ReaderScreen(url: start, storyUrl: page.url, storyTitle: title),
+        ),
+      );
+    } else if (action == 'toc') {
+      if (!inLib) await _saveStory(page, title, silent: true);
+      if (!mounted) return;
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => TocScreen(
+            storyUrl: page.url,
+            currentChapterUrl: savedLast,
+            storyTitle: title,
+            fromOutsideReader: true,
+          ),
         ),
       );
     } else if (action == 'save') {
@@ -355,8 +477,22 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
                           _web = c;
                           _updateNav(c);
                         },
-                        onLoadStart: (_, _) {
-                          if (mounted) setState(() => _pageLoading = true);
+                        onLoadStart: (c, u) {
+                          if (mounted) {
+                            setState(() {
+                              _pageLoading = true;
+                              if (u != null) _url = u.toString();
+                            });
+                          }
+                        },
+                        onProgressChanged: (c, progress) {
+                          // Nhiều trang truyện gắn quảng cáo tải ngầm kéo dài dù
+                          // nội dung chính đã hiện xong (progress >= 70%). Cập
+                          // nhật URL sớm để nút "Mở bằng app" luôn bấm được.
+                          if (progress >= 70 && _pageLoading && mounted) {
+                            setState(() => _pageLoading = false);
+                            _updateNav(c);
+                          }
                         },
                         onLoadStop: (c, _) {
                           if (mounted) setState(() => _pageLoading = false);
@@ -409,16 +545,38 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Vào Nguồn truyện để cài nguồn, rồi quay lại đây để xem trang '
-              'của nguồn ngay trong app.',
+              'Bấm Cài nhanh bên dưới để cài sẵn bộ nguồn mặc định, hoặc vào '
+              'Nguồn truyện để tự chọn.',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodyMedium,
             ),
             const SizedBox(height: 16),
-            FilledButton.tonalIcon(
-              onPressed: _openSources,
-              icon: const Icon(Icons.dns_outlined),
-              label: const Text('Cài nguồn truyện'),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                FilledButton.icon(
+                  onPressed: _installingDefaults ? null : _quickInstallDefaults,
+                  icon: _installingDefaults
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.download_for_offline_outlined),
+                  label: Text(
+                    _installingDefaults
+                        ? 'Đang cài nguồn...'
+                        : 'Cài nhanh nguồn mặc định',
+                  ),
+                ),
+                FilledButton.tonalIcon(
+                  onPressed: _openSources,
+                  icon: const Icon(Icons.dns_outlined),
+                  label: const Text('Cài nguồn truyện'),
+                ),
+              ],
             ),
           ],
         ),
@@ -482,8 +640,12 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
           },
         ),
         const SizedBox(width: 4),
+        // Không khoá nút Mở bằng app theo _pageLoading: quảng cáo bên thứ ba
+        // giữ trạng thái loading rất lâu dù trang truyện đã hiển thị đủ.
         FilledButton.tonalIcon(
-          onPressed: _opening || _pageLoading ? null : _openInApp,
+          onPressed: _opening || (_web == null && (_url?.isEmpty ?? true))
+              ? null
+              : _openInApp,
           style: FilledButton.styleFrom(
             visualDensity: VisualDensity.compact,
             padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -508,6 +670,5 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
     );
   }
 
-  String _labelOf(String domain) =>
-      SourceRegistry.labelFor(domain, _names);
+  String _labelOf(String domain) => SourceRegistry.labelFor(domain, _names);
 }
