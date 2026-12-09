@@ -43,17 +43,26 @@ class MiniPlayerBar extends StatelessWidget {
                 visualDensity: VisualDensity.compact,
                 iconSize: 28,
                 tooltip: playing ? 'Tạm dừng đọc' : 'Tiếp tục nghe',
-                icon: loading
-                    ? const SizedBox(
-                        width: 22,
-                        height: 22,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : Icon(
-                        playing
-                            ? Icons.pause_circle_filled
-                            : Icons.play_circle_fill,
-                      ),
+                icon: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 180),
+                  transitionBuilder: (child, anim) => ScaleTransition(
+                    scale: anim,
+                    child: FadeTransition(opacity: anim, child: child),
+                  ),
+                  child: loading
+                      ? const SizedBox(
+                          key: ValueKey('mini-loading'),
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Icon(
+                          playing
+                              ? Icons.pause_circle_filled
+                              : Icons.play_circle_fill,
+                          key: ValueKey(playing ? 'mini-pause' : 'mini-play'),
+                        ),
+                ),
                 onPressed: loading ? null : onToggle,
               ),
               Expanded(
@@ -104,35 +113,56 @@ class MiniPlayer extends ConsumerWidget {
       listenable: player,
       builder: (context, _) {
         final c = player.chapter;
-        if (c == null) return const SizedBox.shrink();
         final story = player.storyTitle?.trim() ?? '';
-        return MiniPlayerBar(
-          title: story.isEmpty ? 'Đang nghe' : story,
-          subtitle: player.synthesizing
-              ? 'Đang tạo giọng đọc… · ${c.title}'
-              : c.title,
-          playing: player.playing,
-          loading: player.loading,
-          onToggle: () {
-            if (player.playing) {
-              player.pause();
-            } else {
-              player.resume();
-            }
-          },
-          onClose: player.closeSession,
-          onOpen: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => ReaderScreen(
-                  url: c.url,
-                  storyUrl: player.readingStoryUrl,
-                  storyTitle: player.storyTitle,
-                ),
+        return AnimatedSize(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            transitionBuilder: (child, anim) => FadeTransition(
+              opacity: anim,
+              child: SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(0, 0.35),
+                  end: Offset.zero,
+                ).animate(anim),
+                child: child,
               ),
-            );
-          },
+            ),
+            child: c == null
+                ? const SizedBox.shrink(key: ValueKey('mini-empty'))
+                : MiniPlayerBar(
+                    key: const ValueKey('mini-active'),
+                    title: story.isEmpty ? 'Đang nghe' : story,
+                    subtitle: player.synthesizing
+                        ? 'Đang tạo giọng đọc… · ${c.title}'
+                        : c.title,
+                    playing: player.playing,
+                    loading: player.loading,
+                    onToggle: () {
+                      if (player.playing) {
+                        player.pause();
+                      } else {
+                        player.resume();
+                      }
+                    },
+                    onClose: player.closeSession,
+                    onOpen: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => ReaderScreen(
+                            url: c.url,
+                            storyUrl: player.readingStoryUrl,
+                            storyTitle: player.storyTitle,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
         );
       },
     );

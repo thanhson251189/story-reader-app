@@ -531,9 +531,25 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           Padding(
             padding: const EdgeInsets.all(16),
             child: Center(
-              child: Text(
-                'Story Reader — đọc và nghe truyện từ web',
-                style: theme.textTheme.bodySmall,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.asset(
+                      'assets/icon/app_icon.png',
+                      width: 44,
+                      height: 44,
+                      errorBuilder: (_, _, _) =>
+                          const Icon(Icons.menu_book_rounded, size: 36),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Story Reader — đọc và nghe truyện từ web',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ],
               ),
             ),
           ),

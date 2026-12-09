@@ -196,20 +196,33 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         SystemNavigator.pop();
       },
       child: Scaffold(
-        body: IndexedStack(
-          index: _tab,
-          children: [
-            LibraryScreen(
-              active: _tab == 0,
-              onExplore: () => setState(() => _tab = 2),
+        body: TweenAnimationBuilder<double>(
+          key: ValueKey(_tab),
+          tween: Tween(begin: 0.0, end: 1.0),
+          duration: const Duration(milliseconds: 190),
+          curve: Curves.easeOutCubic,
+          builder: (context, v, child) => Opacity(
+            opacity: 0.45 + 0.55 * v,
+            child: Transform.translate(
+              offset: Offset(0, (1 - v) * 8),
+              child: child,
             ),
-            SearchScreen(active: _tab == 1),
-            DiscoverScreen(
-              active: _tab == 2,
-              onBackToLibrary: () => setState(() => _tab = 0),
-            ),
-            const SettingsScreen(),
-          ],
+          ),
+          child: IndexedStack(
+            index: _tab,
+            children: [
+              LibraryScreen(
+                active: _tab == 0,
+                onExplore: () => setState(() => _tab = 2),
+              ),
+              SearchScreen(active: _tab == 1),
+              DiscoverScreen(
+                active: _tab == 2,
+                onBackToLibrary: () => setState(() => _tab = 0),
+              ),
+              const SettingsScreen(),
+            ],
+          ),
         ),
         bottomNavigationBar: Column(
           mainAxisSize: MainAxisSize.min,
@@ -234,35 +247,47 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     return ValueListenableBuilder<StoryDownloadState?>(
       valueListenable: StoryDownloader.state,
       builder: (context, dl, _) {
-        if (dl == null || !dl.running) return const SizedBox.shrink();
-        return Material(
-          color: Theme.of(context).colorScheme.surfaceContainerHighest,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
-            child: Row(
-              children: [
-                const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    dl.title.isEmpty
-                        ? 'Đang tải cả truyện: ${dl.done}/${dl.total}'
-                        : 'Đang tải ${dl.title}: ${dl.done}/${dl.total}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall,
+        final active = dl != null && dl.running;
+        return AnimatedSize(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 180),
+            child: !active
+                ? const SizedBox.shrink(key: ValueKey('dl-empty'))
+                : Material(
+                    key: const ValueKey('dl-active'),
+                    color: Theme.of(context)
+                        .colorScheme
+                        .surfaceContainerHighest,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
+                      child: Row(
+                        children: [
+                          const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              dl.title.isEmpty
+                                  ? 'Đang tải cả truyện: ${dl.done}/${dl.total}'
+                                  : 'Đang tải ${dl.title}: ${dl.done}/${dl.total}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: StoryDownloader.cancel,
+                            child: const Text('Dừng'),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
-                TextButton(
-                  onPressed: StoryDownloader.cancel,
-                  child: const Text('Dừng'),
-                ),
-              ],
-            ),
           ),
         );
       },

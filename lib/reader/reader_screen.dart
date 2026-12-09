@@ -287,6 +287,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
   bool _loading = true;
   int _loadGen = 0;
+  int _chapterAnimDir = 0;
+  static const double _bottomBarHeight = 64;
   String? _error;
   String? _failedUrl;
   double _fontSize = 20;
@@ -492,7 +494,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           Scrollable.ensureVisible(
             ctx,
             duration: const Duration(milliseconds: 300),
-            alignment: 0.0,
+            alignment: 0.15,
           );
         }
       });
@@ -517,6 +519,17 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
 
   Future<void> _load(String url, {bool useCache = true}) async {
     final loadGen = ++_loadGen;
+    if (_content == null) {
+      _chapterAnimDir = 0;
+    } else if (_content!.nextUrl != null &&
+        sameChapterUrl(_content!.nextUrl, url)) {
+      _chapterAnimDir = 1;
+    } else if (_content!.prevUrl != null &&
+        sameChapterUrl(_content!.prevUrl, url)) {
+      _chapterAnimDir = -1;
+    } else {
+      _chapterAnimDir = 0;
+    }
     // Chương sắp đổi: gỡ menu bôi đen trước — selection cũ neo vào text cũ,
     // không gỡ thì menu treo trên chương mới (SelectionArea unmount không
     // fire onSelectionChanged).
@@ -1838,280 +1851,406 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     final chapterName = c == null ? '' : ReaderScreen.chapterRest(c.title);
     final isPlayingThis = _player.playing && _player.chapter?.url == c?.url;
     final showBottom = c != null && (_chromeVisible || isPlayingThis);
+    final mediaPad = MediaQuery.of(context).padding;
+    // Giữ cố định vùng đệm trên/dưới cho nội dung đọc: thanh công cụ phủ nổi
+    // lên trên chứ không đẩy/co lại khung chữ khi ẩn/hiện.
+    final contentTopPad = mediaPad.top + kToolbarHeight + 12;
+    final contentBottomPad = mediaPad.bottom + _bottomBarHeight + 20;
     return Scaffold(
       backgroundColor: bg,
-      appBar: !_chromeVisible
-          ? null
-          : AppBar(
-              backgroundColor: bg,
-              foregroundColor: fg,
-              // Hai dòng: số chương đứng trước để không bị cắt mất, tên
-              // chương theo sau. Chặn cỡ chữ ở mức 1.6 cho vừa chiều cao
-              // thanh tiêu đề cố định.
-              title: c == null
-                  ? Text(
-                      _error != null ? 'Không mở được chương' : 'Đang tải...',
-                    )
-                  : MediaQuery.withClampedTextScaling(
-                      maxScaleFactor: 1.6,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (chapterLine != null)
-                            Text(
-                              chapterLine,
-                              maxLines: 1,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          Text(
-                            chapterName.isEmpty ? c.title : chapterName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                        ],
-                      ),
-                    ),
-              actions: [
-                if (c != null)
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.search),
-                    onPressed: _loading ? null : _openSearch,
-                    tooltip: 'Tìm trong chương',
-                  ),
-                if (c != null)
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.text_fields),
-                    onPressed: _openSettings,
-                    tooltip: 'Cỡ chữ & giao diện',
-                  ),
-                if (c != null)
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.list),
-                    onPressed: _openToc,
-                    tooltip: 'Mục lục',
-                  ),
-                if (c != null && !c.url.startsWith('book:'))
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: _addingToLib
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : Icon(
-                            _inLibrary
-                                ? Icons.library_add_check
-                                : Icons.library_add_outlined,
-                          ),
-                    onPressed: _addingToLib ? null : _addToLibrary,
-                    tooltip: _inLibrary
-                        ? 'Đã trong thư viện'
-                        : 'Thêm vào thư viện',
-                  ),
-                PopupMenuButton<String>(
-                  tooltip: _player.sleepAt != null
-                      ? 'Hẹn giờ đang chạy'
-                      : 'Tuỳ chọn',
-                  icon: Icon(
-                    _player.sleepAt != null ? Icons.timer : Icons.more_vert,
-                  ),
-                  onSelected: (v) {
-                    if (v == 'marks') _openBookmarks();
-                    if (v == 'timer') _sleepTimerMenu();
-                    if (v == 'settings') _openSettings();
-                    if (v == 'switch') unawaited(_openSourceSwitch());
+      body: AnimatedContainer(
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeInOut,
+        color: bg,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Stack(
+              fit: StackFit.expand,
+              key: _bodyStackKey,
+              children: [
+                // Listener bị động: ghi điểm chạm để neo menu bôi đen, và nhận
+                // chạm ngắn (không phải giữ để chọn chữ, không phải vuốt) để ẩn
+                // thanh trên / thanh nghe.
+                Listener(
+                  onPointerDown: (e) {
+                    _pointerDownLocal = e.localPosition;
+                    _pointerDownAt = DateTime.now();
                   },
-                  itemBuilder: (_) => [
-                    if (c != null)
-                      const PopupMenuItem(
-                        value: 'marks',
-                        child: Text('Đoạn đã đánh dấu'),
-                      ),
-                    if (c != null && !c.url.startsWith('book:'))
-                      const PopupMenuItem(
-                        value: 'switch',
-                        child: Text('Tìm truyện ở nguồn khác'),
-                      ),
-                    PopupMenuItem(
-                      value: 'timer',
-                      child: Text(
-                        _player.sleepAt != null
-                            ? 'Hẹn giờ tắt (đang chạy)'
-                            : 'Hẹn giờ tắt',
-                      ),
-                    ),
-                    const PopupMenuItem(
-                      value: 'settings',
-                      child: Text('Cài đặt đọc'),
-                    ),
-                  ],
+                  onPointerUp: (e) {
+                    final down = _pointerDownLocal;
+                    final at = _pointerDownAt;
+                    if (down == null || at == null || _content == null) return;
+                    final moved = (e.localPosition - down).distance;
+                    final held = DateTime.now().difference(at);
+                    if (moved > 24 ||
+                        held > const Duration(milliseconds: 350)) {
+                      return;
+                    }
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (!mounted ||
+                          _ateTap ||
+                          _selectedText != null ||
+                          _selectionMenuEntry != null) {
+                        _ateTap = false;
+                        return;
+                      }
+                      setState(() => _chromeVisible = !_chromeVisible);
+                    });
+                  },
+                  child: _buildBody(bg, fg, contentTopPad, contentBottomPad),
                 ),
               ],
             ),
-      body: SafeArea(
-        top: !_chromeVisible,
-        bottom: !showBottom,
-        child: Stack(
-          fit: StackFit.expand,
-          key: _bodyStackKey,
-          children: [
-            // Listener bị động: ghi điểm chạm để neo menu bôi đen, và nhận
-            // chạm ngắn (không phải giữ để chọn chữ, không phải vuốt) để ẩn
-            // thanh trên / thanh nghe.
-            Listener(
-              onPointerDown: (e) {
-                _pointerDownLocal = e.localPosition;
-                _pointerDownAt = DateTime.now();
-              },
-              onPointerUp: (e) {
-                final down = _pointerDownLocal;
-                final at = _pointerDownAt;
-                if (down == null || at == null || _content == null) return;
-                final moved = (e.localPosition - down).distance;
-                final held = DateTime.now().difference(at);
-                if (moved > 24 || held > const Duration(milliseconds: 350)) {
-                  return;
-                }
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (!mounted ||
-                      _ateTap ||
-                      _selectedText != null ||
-                      _selectionMenuEntry != null) {
-                    _ateTap = false;
-                    return;
-                  }
-                  setState(() => _chromeVisible = !_chromeVisible);
-                });
-              },
-              child: _buildBody(bg, fg),
-            ),
-          ],
-        ),
-      ),
-      bottomNavigationBar: !showBottom
-          ? null
-          : SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                // Chỉ nút điều khiển: số chương + tên đã ở thanh trên, không
-                // lặp lại ở đây (cỡ chữ 1,6 hai thanh hiện cùng lúc).
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.chevron_left),
-                      color: fg,
-                      iconSize: 32,
-                      onPressed: c.prevUrl == null || _loading
-                          ? null
-                          : () => _load(c.prevUrl!),
-                      tooltip: 'Chương trước',
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.fast_rewind),
-                      color: _skipEnabled ? fg : fg.withValues(alpha: 0.35),
-                      iconSize: 26,
-                      onPressed: _loading
-                          ? null
-                          : () {
-                              if (_skipEnabled) {
-                                _player.skipPrev();
-                              } else {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text(
-                                      'Bấm nút Nghe ở giữa trước để dùng tua câu.',
-                                    ),
-                                    duration: Duration(seconds: 2),
-                                  ),
-                                );
-                              }
-                            },
-                      tooltip: 'Câu trước',
-                    ),
-                    IconButton(
-                      icon:
-                          (isPlayingThis && _player.synthesizing) ||
-                              (_player.loading && _player.chapter?.url == c.url)
-                          ? SizedBox(
-                              width: 30,
-                              height: 30,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2.5,
-                                color: fg,
-                              ),
-                            )
-                          : Icon(
-                              isPlayingThis
-                                  ? Icons.pause_circle
-                                  : Icons.play_circle,
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(
+                ignoring: !_chromeVisible,
+                child: AnimatedSlide(
+                  offset: _chromeVisible ? Offset.zero : const Offset(0, -1),
+                  duration: const Duration(milliseconds: 240),
+                  curve: Curves.easeOutCubic,
+                  child: AnimatedOpacity(
+                    opacity: _chromeVisible ? 1 : 0,
+                    duration: const Duration(milliseconds: 200),
+                    child: Material(
+                      color: bg.withValues(alpha: 0.96),
+                      elevation: _chromeVisible ? 2 : 0,
+                      shadowColor: Colors.black26,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          border: Border(
+                            bottom: BorderSide(
+                              color: fg.withValues(alpha: 0.08),
                             ),
-                      color: fg,
-                      iconSize: 40,
-                      onPressed: _loading ? null : _togglePlay,
-                      tooltip: isPlayingThis
-                          ? (_player.synthesizing
-                                ? 'Đang tạo giọng đọc… (bấm để dừng)'
-                                : 'Tạm dừng đọc')
-                          : 'Nghe đọc',
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.fast_forward),
-                      color: _skipEnabled ? fg : fg.withValues(alpha: 0.35),
-                      iconSize: 26,
-                      onPressed: _loading
-                          ? null
-                          : () {
-                              if (_skipEnabled) {
-                                _player.skipNext();
-                              } else {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text(
-                                      'Bấm nút Nghe ở giữa trước để dùng tua câu.',
-                                    ),
-                                    duration: Duration(seconds: 2),
+                          ),
+                        ),
+                        child: AppBar(
+                          primary: true,
+                          backgroundColor: Colors.transparent,
+                          elevation: 0,
+                          scrolledUnderElevation: 0,
+                          foregroundColor: fg,
+                          // Hai dòng: số chương đứng trước để không bị cắt mất, tên
+                          // chương theo sau. Chặn cỡ chữ ở mức 1.6 cho vừa chiều cao
+                          // thanh tiêu đề cố định.
+                          title: c == null
+                              ? Text(
+                                  _error != null
+                                      ? 'Không mở được chương'
+                                      : 'Đang tải...',
+                                )
+                              : MediaQuery.withClampedTextScaling(
+                                  maxScaleFactor: 1.6,
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      if (chapterLine != null)
+                                        Text(
+                                          chapterLine,
+                                          maxLines: 1,
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      Text(
+                                        chapterName.isEmpty
+                                            ? c.title
+                                            : chapterName,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 12),
+                                      ),
+                                    ],
                                   ),
-                                );
-                              }
-                            },
-                      tooltip: 'Câu sau',
+                                ),
+                          actions: [
+                            if (c != null)
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                icon: const Icon(Icons.search),
+                                onPressed: _loading ? null : _openSearch,
+                                tooltip: 'Tìm trong chương',
+                              ),
+                            if (c != null)
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                icon: const Icon(Icons.text_fields),
+                                onPressed: _openSettings,
+                                tooltip: 'Cỡ chữ & giao diện',
+                              ),
+                            if (c != null)
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                icon: const Icon(Icons.list),
+                                onPressed: _openToc,
+                                tooltip: 'Mục lục',
+                              ),
+                            if (c != null && !c.url.startsWith('book:'))
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                icon: _addingToLib
+                                    ? const SizedBox(
+                                        width: 20,
+                                        height: 20,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : Icon(
+                                        _inLibrary
+                                            ? Icons.library_add_check
+                                            : Icons.library_add_outlined,
+                                      ),
+                                onPressed: _addingToLib ? null : _addToLibrary,
+                                tooltip: _inLibrary
+                                    ? 'Đã trong thư viện'
+                                    : 'Thêm vào thư viện',
+                              ),
+                            PopupMenuButton<String>(
+                              tooltip: _player.sleepAt != null
+                                  ? 'Hẹn giờ đang chạy'
+                                  : 'Tuỳ chọn',
+                              icon: Icon(
+                                _player.sleepAt != null
+                                    ? Icons.timer
+                                    : Icons.more_vert,
+                              ),
+                              onSelected: (v) {
+                                if (v == 'marks') _openBookmarks();
+                                if (v == 'timer') _sleepTimerMenu();
+                                if (v == 'settings') _openSettings();
+                                if (v == 'switch') {
+                                  unawaited(_openSourceSwitch());
+                                }
+                              },
+                              itemBuilder: (_) => [
+                                if (c != null)
+                                  const PopupMenuItem(
+                                    value: 'marks',
+                                    child: Text('Đoạn đã đánh dấu'),
+                                  ),
+                                if (c != null && !c.url.startsWith('book:'))
+                                  const PopupMenuItem(
+                                    value: 'switch',
+                                    child: Text('Tìm truyện ở nguồn khác'),
+                                  ),
+                                PopupMenuItem(
+                                  value: 'timer',
+                                  child: Text(
+                                    _player.sleepAt != null
+                                        ? 'Hẹn giờ tắt (đang chạy)'
+                                        : 'Hẹn giờ tắt',
+                                  ),
+                                ),
+                                const PopupMenuItem(
+                                  value: 'settings',
+                                  child: Text('Cài đặt đọc'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                    IconButton(
-                      icon: const Icon(Icons.chevron_right),
-                      color: fg,
-                      iconSize: 32,
-                      onPressed: c.nextUrl == null || _loading
-                          ? null
-                          : () => _load(c.nextUrl!),
-                      tooltip: 'Chương sau',
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),
+            if (c != null)
+              Positioned(
+                bottom: 0,
+                left: 0,
+                right: 0,
+                child: IgnorePointer(
+                  ignoring: !showBottom,
+                  child: AnimatedSlide(
+                    offset: showBottom ? Offset.zero : const Offset(0, 1),
+                    duration: const Duration(milliseconds: 240),
+                    curve: Curves.easeOutCubic,
+                    child: AnimatedOpacity(
+                      opacity: showBottom ? 1 : 0,
+                      duration: const Duration(milliseconds: 200),
+                      child: Material(
+                        color: bg.withValues(alpha: 0.96),
+                        elevation: showBottom ? 4 : 0,
+                        shadowColor: Colors.black26,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            border: Border(
+                              top: BorderSide(
+                                color: fg.withValues(alpha: 0.08),
+                              ),
+                            ),
+                          ),
+                          child: SafeArea(
+                            top: false,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              // Chỉ nút điều khiển: số chương + tên đã ở thanh trên, không
+                              // lặp lại ở đây (cỡ chữ 1,6 hai thanh hiện cùng lúc).
+                              child: Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceEvenly,
+                                children: [
+                                  IconButton(
+                                    icon: const Icon(Icons.chevron_left),
+                                    color: fg,
+                                    iconSize: 32,
+                                    onPressed: c.prevUrl == null || _loading
+                                        ? null
+                                        : () => _load(c.prevUrl!),
+                                    tooltip: 'Chương trước',
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.fast_rewind),
+                                    color: _skipEnabled
+                                        ? fg
+                                        : fg.withValues(alpha: 0.35),
+                                    iconSize: 26,
+                                    onPressed: _loading
+                                        ? null
+                                        : () {
+                                            if (_skipEnabled) {
+                                              _player.skipPrev();
+                                            } else {
+                                              ScaffoldMessenger.of(context)
+                                                  .showSnackBar(
+                                                    const SnackBar(
+                                                      content: Text(
+                                                        'Bấm nút Nghe ở giữa trước để dùng tua câu.',
+                                                      ),
+                                                      duration: Duration(
+                                                        seconds: 2,
+                                                      ),
+                                                    ),
+                                                  );
+                                            }
+                                          },
+                                    tooltip: 'Câu trước',
+                                  ),
+                                  IconButton(
+                                    icon: AnimatedSwitcher(
+                                      duration: const Duration(
+                                        milliseconds: 180,
+                                      ),
+                                      transitionBuilder: (child, anim) =>
+                                          ScaleTransition(
+                                            scale: anim,
+                                            child: FadeTransition(
+                                              opacity: anim,
+                                              child: child,
+                                            ),
+                                          ),
+                                      child:
+                                          (isPlayingThis &&
+                                                  _player.synthesizing) ||
+                                              (_player.loading &&
+                                                  _player.chapter?.url == c.url)
+                                          ? SizedBox(
+                                              key: const ValueKey(
+                                                'reader-tts-loading',
+                                              ),
+                                              width: 30,
+                                              height: 30,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2.5,
+                                                color: fg,
+                                              ),
+                                            )
+                                          : Icon(
+                                              isPlayingThis
+                                                  ? Icons.pause_circle
+                                                  : Icons.play_circle,
+                                              key: ValueKey(
+                                                isPlayingThis
+                                                    ? 'reader-tts-pause'
+                                                    : 'reader-tts-play',
+                                              ),
+                                            ),
+                                    ),
+                                    color: fg,
+                                    iconSize: 40,
+                                    onPressed: _loading ? null : _togglePlay,
+                                    tooltip: isPlayingThis
+                                        ? (_player.synthesizing
+                                              ? 'Đang tạo giọng đọc… (bấm để dừng)'
+                                              : 'Tạm dừng đọc')
+                                        : 'Nghe đọc',
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.fast_forward),
+                                    color: _skipEnabled
+                                        ? fg
+                                        : fg.withValues(alpha: 0.35),
+                                    iconSize: 26,
+                                    onPressed: _loading
+                                        ? null
+                                        : () {
+                                            if (_skipEnabled) {
+                                              _player.skipNext();
+                                            } else {
+                                              ScaffoldMessenger.of(context)
+                                                  .showSnackBar(
+                                                    const SnackBar(
+                                                      content: Text(
+                                                        'Bấm nút Nghe ở giữa trước để dùng tua câu.',
+                                                      ),
+                                                      duration: Duration(
+                                                        seconds: 2,
+                                                      ),
+                                                    ),
+                                                  );
+                                            }
+                                          },
+                                    tooltip: 'Câu sau',
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.chevron_right),
+                                    color: fg,
+                                    iconSize: 32,
+                                    onPressed: c.nextUrl == null || _loading
+                                        ? null
+                                        : () => _load(c.nextUrl!),
+                                    tooltip: 'Chương sau',
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 
-  Widget _buildBody(Color bg, Color fg) {
+  Widget _buildBody(Color bg, Color fg, double topPad, double bottomPad) {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator());
+      return Padding(
+        padding: EdgeInsets.only(top: topPad, bottom: bottomPad),
+        child: const Center(child: CircularProgressIndicator()),
+      );
     }
     if (_error != null) {
       final failed = _failedUrl ?? widget.url;
       final adapter = ref.read(adapterRepoProvider).forUrl(failed);
       return Center(
         child: Padding(
-          padding: const EdgeInsets.all(24),
+          padding: EdgeInsets.fromLTRB(24, topPad, 24, bottomPad),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -2178,7 +2317,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         controller: _scroll,
         child: SingleChildScrollView(
           controller: _scroll,
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+          padding: EdgeInsets.fromLTRB(20, topPad, 20, bottomPad),
           // Bôi đen được chữ khi đọc (long-press/kéo): menu Copy, Đổi từ
           // (thêm vào danh sách sửa lỗi), Dịch (Google Translate). Chỉ có
           // kéo ngang để chuyển chương nên không giành gesture với chọn text.
@@ -2198,70 +2337,83 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                 _menuScrollAnchor = null;
               }
             },
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  c.title,
-                  style: style.copyWith(
-                    fontSize: _fontSize + 4,
-                    fontWeight: FontWeight.bold,
-                  ),
+            child: TweenAnimationBuilder<double>(
+              key: ValueKey(c.url),
+              tween: Tween(begin: 0.0, end: 1.0),
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              builder: (context, v, child) => Opacity(
+                opacity: v,
+                child: Transform.translate(
+                  offset: Offset(_chapterAnimDir * 16 * (1 - v), (1 - v) * 6),
+                  child: child,
                 ),
-                const SizedBox(height: 16),
-                ..._paragraphWidgets(c, style, activePara, chunkText, fg),
-                if (c.nextUrl != null)
-                  Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 24),
-                      child: FilledButton.icon(
-                        onPressed: () {
-                          _ateTap = true;
-                          _load(c.nextUrl!);
-                        },
-                        icon: const Icon(Icons.arrow_forward),
-                        label: const Text('Chương sau'),
-                      ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    c.title,
+                    style: style.copyWith(
+                      fontSize: _fontSize + 4,
+                      fontWeight: FontWeight.bold,
                     ),
                   ),
-                if (!c.url.startsWith('book:') && _atTocEnd)
-                  Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 24),
-                      child: Column(
-                        children: [
-                          Text(
-                            'Đã hết chương đang có',
-                            style: TextStyle(color: fg, fontSize: 12),
-                          ),
-                          const SizedBox(height: 8),
-                          FilledButton.icon(
-                            onPressed: _checkingNew
-                                ? null
-                                : () {
-                                    _ateTap = true;
-                                    _checkNewChapter();
-                                  },
-                            icon: _checkingNew
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : const Icon(Icons.new_releases_outlined),
-                            label: Text(
-                              _checkingNew
-                                  ? 'Đang kiểm tra...'
-                                  : 'Kiểm tra chương mới',
+                  const SizedBox(height: 16),
+                  ..._paragraphWidgets(c, style, activePara, chunkText, fg),
+                  if (c.nextUrl != null)
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 24),
+                        child: FilledButton.icon(
+                          onPressed: () {
+                            _ateTap = true;
+                            _load(c.nextUrl!);
+                          },
+                          icon: const Icon(Icons.arrow_forward),
+                          label: const Text('Chương sau'),
+                        ),
+                      ),
+                    ),
+                  if (!c.url.startsWith('book:') && _atTocEnd)
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 24),
+                        child: Column(
+                          children: [
+                            Text(
+                              'Đã hết chương đang có',
+                              style: TextStyle(color: fg, fontSize: 12),
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 8),
+                            FilledButton.icon(
+                              onPressed: _checkingNew
+                                  ? null
+                                  : () {
+                                      _ateTap = true;
+                                      _checkNewChapter();
+                                    },
+                              icon: _checkingNew
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.new_releases_outlined),
+                              label: Text(
+                                _checkingNew
+                                    ? 'Đang kiểm tra...'
+                                    : 'Kiểm tra chương mới',
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -2338,10 +2490,24 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     var y = below ? selBottom + 32 : selTop - menuH - 14;
     if (below && y + menuH > bodyBottom - 8) y = selTop - menuH - 14;
     if (!below && y < bodyOrigin.dy + 8) y = selBottom + 32;
-    y = y.clamp(
-      bodyOrigin.dy + 8,
-      (bodyBottom - menuH - 8).clamp(bodyOrigin.dy + 8, double.infinity),
-    );
+    final mediaPad = MediaQuery.of(context).padding;
+    final minY =
+        bodyOrigin.dy +
+        mediaPad.top +
+        (_chromeVisible ? kToolbarHeight : 0) +
+        8;
+    final showBottom =
+        _content != null &&
+        (_chromeVisible ||
+            (_player.playing && _player.chapter?.url == _content?.url));
+    final maxY =
+        (bodyBottom -
+                mediaPad.bottom -
+                (showBottom ? _bottomBarHeight : 0) -
+                menuH -
+                8)
+            .clamp(minY, double.infinity);
+    y = y.clamp(minY, maxY);
     // Ngang: căn giữa theo điểm chạm (chữ bôi đen thường quanh điểm đó).
     final pressX =
         bodyOrigin.dx + (_pointerDownLocal?.dx ?? bodySize.width / 2);
@@ -2380,33 +2546,39 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     return Positioned(
       left: layout.origin.dx,
       top: layout.origin.dy,
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          Material(
-            key: const Key('selection_menu'),
-            color: Theme.of(context).colorScheme.primaryContainer,
-            borderRadius: BorderRadius.circular(12),
-            elevation: 6,
-            child: SizedBox(
-              width: layout.width,
-              child: Row(
-                children: [
-                  _menuButton(Icons.copy_all, 'Copy', _copySelected),
-                  _menuButton(Icons.edit_note, 'Đổi từ', _fixSelected),
-                  _menuButton(Icons.search, 'Tìm kiếm', _searchSelected),
-                  _menuButton(Icons.translate, 'Dịch', _translateSelected),
-                  _menuButton(
-                    Icons.bookmark_add_outlined,
-                    'Đánh dấu',
-                    _bookmarkSelected,
-                  ),
-                ],
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(begin: 0.0, end: 1.0),
+        duration: const Duration(milliseconds: 150),
+        curve: Curves.easeOutCubic,
+        builder: (context, v, child) => Opacity(opacity: v, child: child),
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Material(
+              key: const Key('selection_menu'),
+              color: Theme.of(context).colorScheme.primaryContainer,
+              borderRadius: BorderRadius.circular(12),
+              elevation: 6,
+              child: SizedBox(
+                width: layout.width,
+                child: Row(
+                  children: [
+                    _menuButton(Icons.copy_all, 'Copy', _copySelected),
+                    _menuButton(Icons.edit_note, 'Đổi từ', _fixSelected),
+                    _menuButton(Icons.search, 'Tìm kiếm', _searchSelected),
+                    _menuButton(Icons.translate, 'Dịch', _translateSelected),
+                    _menuButton(
+                      Icons.bookmark_add_outlined,
+                      'Đánh dấu',
+                      _bookmarkSelected,
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-          _menuCaret(layout.caretDx, layout.below),
-        ],
+            _menuCaret(layout.caretDx, layout.below),
+          ],
+        ),
       ),
     );
   }

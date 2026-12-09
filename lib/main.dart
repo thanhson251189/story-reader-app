@@ -45,7 +45,7 @@ Future<void> main() async {
       androidNotificationChannelName: 'Đọc truyện',
       androidNotificationOngoing: false,
       androidStopForegroundOnPause: true,
-      androidNotificationIcon: 'mipmap/ic_launcher',
+      androidNotificationIcon: 'drawable/ic_notification',
     ),
   );
   runApp(
@@ -82,6 +82,12 @@ class StoryReaderApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    const pageTransitions = PageTransitionsTheme(
+      builders: {
+        TargetPlatform.android: _SmoothPageTransitionsBuilder(),
+        TargetPlatform.windows: _SmoothPageTransitionsBuilder(),
+      },
+    );
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: appThemeModeNotifier,
       builder: (context, mode, _) => MaterialApp(
@@ -93,16 +99,49 @@ class StoryReaderApp extends StatelessWidget {
           useMaterial3: true,
           colorSchemeSeed: Colors.brown,
           brightness: Brightness.light,
+          pageTransitionsTheme: pageTransitions,
         ),
         darkTheme: ThemeData(
           useMaterial3: true,
           colorSchemeSeed: Colors.brown,
           brightness: Brightness.dark,
+          pageTransitionsTheme: pageTransitions,
         ),
         themeMode: mode,
         navigatorObservers: [routeObserver],
         home: const HomeScreen(),
       ),
+    );
+  }
+}
+
+class _SmoothPageTransitionsBuilder extends PageTransitionsBuilder {
+  const _SmoothPageTransitionsBuilder();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final slide = Tween<Offset>(begin: const Offset(0.08, 0), end: Offset.zero)
+        .animate(
+          CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          ),
+        );
+    final fade = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeOut,
+      reverseCurve: Curves.easeIn,
+    );
+    return FadeTransition(
+      opacity: fade,
+      child: SlideTransition(position: slide, child: child),
     );
   }
 }
