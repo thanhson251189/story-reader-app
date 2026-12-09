@@ -153,12 +153,20 @@ Future<void> openPastedLink(BuildContext context, String raw) async {
 
 /// Mở link đã biết là chương (thẻ "Đọc tiếp", mục lục): vào thẳng màn đọc,
 /// không dò lại trang.
-Future<void> openWebLink(BuildContext context, String raw) async {
+Future<void> openWebLink(
+  BuildContext context,
+  String raw, {
+  String? storyUrl,
+  String? storyTitle,
+}) async {
   final u = normalizeWebLink(raw);
   if (u.startsWith('book:')) {
     await Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => ReaderScreen(url: u)),
+      MaterialPageRoute(
+        builder: (_) =>
+            ReaderScreen(url: u, storyUrl: storyUrl, storyTitle: storyTitle),
+      ),
     );
     return;
   }
@@ -174,7 +182,10 @@ Future<void> openWebLink(BuildContext context, String raw) async {
   }
   await Navigator.push(
     context,
-    MaterialPageRoute(builder: (_) => ReaderScreen(url: u)),
+    MaterialPageRoute(
+      builder: (_) =>
+          ReaderScreen(url: u, storyUrl: storyUrl, storyTitle: storyTitle),
+    ),
   );
 }
 

@@ -80,10 +80,6 @@ class _TocScreenState extends ConsumerState<TocScreen> {
   String? _title;
   bool _inLibrary = false;
   bool _savingLib = false;
-  bool _downloading = false;
-  bool _dlCancel = false;
-  int _dlDone = 0;
-  int _dlTotal = 0;
   String? _dlResult;
   bool _desc = false;
   String _query = '';
@@ -112,22 +108,10 @@ class _TocScreenState extends ConsumerState<TocScreen> {
 
   @override
   void dispose() {
-    // Rời mục lục (Back hoặc mở chương) phải dừng tải. Không có cờ này thì vòng
-    // lặp vẫn tải tiếp sau khi thanh tiến độ và nút Huỷ đã biến mất.
-    _dlCancel = true;
     StoryDownloader.state.removeListener(_onStoryDownload);
     _scroll.dispose();
     _filterCtrl.dispose();
     super.dispose();
-  }
-
-  /// Nghỉ [seconds] giây, nhưng thoát trong vòng 1 giây nếu user huỷ hoặc rời màn.
-  /// true = nghỉ hết; false = đã huỷ.
-  Future<bool> _pause(int seconds) async {
-    for (var s = 0; s < seconds && !_dlCancel; s++) {
-      await Future.delayed(const Duration(seconds: 1));
-    }
-    return !_dlCancel;
   }
 
   Future<void> _load({bool force = false}) async {
@@ -244,191 +228,76 @@ class _TocScreenState extends ConsumerState<TocScreen> {
   }
 
   Future<void> _downloadAhead(int count) async {
-    if (count < 0 || count >= 50) {
-      // Tải cả truyện hoặc tải gói lớn (50–100 chương) chạy ở StoryDownloader
-      // tầng nền để bấm Back hoặc mở chương đọc tiếp vẫn tải đủ, không bị huỷ
-      // ngầm khi rời màn Mục lục.
-      if (StoryDownloader.running) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Đang tải một truyện khác, chờ xong đã'),
-          ),
-        );
-        return;
-      }
-      var translateAi = false;
-      final tr = ref.read(translationServiceProvider);
-      final hasCn = _chapters
-          .take(3)
-          .any((c) => CjkUtils.isChineseShort(c.title));
-      if (hasCn) {
-        final s = await tr.loadSettings();
-        if (s.aiConfig.hasKey && mounted) {
-          final pick = await showDialog<bool>(
-            context: context,
-            builder: (ctx) => AlertDialog(
-              title: const Text('Tải kèm dịch AI?'),
-              content: const Text(
-                'Truyện tiếng Trung: bạn có muốn AI dịch sẵn các chương khi tải không? '
-                '(Sẽ tốn lượt API theo số chương tải.)',
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx, false),
-                  child: const Text('Chỉ tải gốc'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(ctx, true),
-                  child: const Text('Tải + Dịch AI'),
-                ),
-              ],
-            ),
-          );
-          if (pick == null || !mounted) return;
-          translateAi = pick;
-        }
-      }
-      var started = false;
-      final ok = await StoryDownloader.start(
-        db: ref.read(appDbProvider),
-        fetcher: ref.read(webFetcherProvider),
-        adapters: ref.read(adapterRepoProvider),
-        storyUrl: widget.storyUrl,
-        fromChapterUrl: widget.currentChapterUrl,
-        maxCount: count < 0 ? null : count,
-        translator: tr,
-        translateWithAi: translateAi,
-        onStarted: () {
-          started = true;
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                count < 0
-                    ? 'Đang tải cả truyện ở nền. Có thể mở chương đọc bình thường.'
-                    : 'Đang tải $count chương ở nền. Có thể mở chương đọc bình thường.',
-              ),
-            ),
-          );
-        },
+    if (_chapters.isEmpty) return;
+    // Mọi mức tải (5/50/100 chương hoặc cả truyện) đều chạy qua StoryDownloader
+    // tầng nền để bấm Back hoặc mở chương đọc tiếp vẫn tải đủ, không bị huỷ.
+    if (StoryDownloader.running) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Đang tải một truyện khác, chờ xong đã')),
       );
-      if (!mounted || ok || started) return;
-      final msg = StoryDownloader.state.value?.message;
-      if (msg != null) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(msg)));
-      }
       return;
     }
-    if (_downloading || _chapters.isEmpty) return;
-    setState(() {
-      _downloading = true;
-      _dlCancel = false;
-      _dlDone = 0;
-      _dlTotal = count;
-      _dlResult = null;
-    });
-    final db = ref.read(appDbProvider);
-    final fetcher = ref.read(webFetcherProvider);
-    var start = 0;
-    if (widget.currentChapterUrl != null) {
-      final cur = TocScreen.normUrl(widget.currentChapterUrl!);
-      final i = _chapters.indexWhere((c) => TocScreen.normUrl(c.url) == cur);
-      if (i >= 0) start = i;
-    }
-    var downloaded = 0;
-    var already = 0;
-    var covered = 0;
-    var fail = 0;
-    var streak = 0;
-    var challenges = 0;
-    var pace = 5;
-    String? lastErr;
-    var i = start;
-    while (i < _chapters.length && covered < count && !_dlCancel) {
-      final url = _chapters[i].url;
-      if (_cached.contains(TocScreen.normUrl(url))) {
-        // Đã có trong máy vẫn ghim, và tính vào N chương được yêu cầu. Không
-        // tính thì "Tải 5 chương tiếp" bỏ qua chương có sẵn rồi tải thêm cho
-        // đủ 5 chương mới — xa hơn đoạn user vừa xin.
-        await db.pinChapter(url);
-        if (_dlCancel) break;
-        already++;
-        covered++;
-        i++;
-        if (mounted) setState(() => _dlDone = covered);
-        continue;
-      }
-      final adapter = ref.read(adapterRepoProvider).forUrl(url);
-      if (adapter == null) break;
-      try {
-        final c = await fetcher.fetchChapter(url, adapter);
-        // Cache kèm chương trước/sau suy từ mục lục: thiếu next_url thì chuỗi
-        // tải trước và nghe nền dừng ở chương này.
-        await db.cacheChapter(await db.fillNav(c));
-        await db.pinChapter(url);
-        downloaded++;
-        if (_dlCancel) {
-          if (mounted) {
-            setState(() {
-              _cached.add(TocScreen.normUrl(url));
-              _cached.add(TocScreen.normUrl(c.url));
-            });
-          }
-          break;
-        }
-        covered++;
-        streak = 0;
-        i++;
-        if (mounted) {
-          setState(() {
-            _cached.add(TocScreen.normUrl(url));
-            _cached.add(TocScreen.normUrl(c.url));
-            _dlDone = covered;
-          });
-        }
-      } on ChallengeException {
-        fail++;
-        challenges++;
-        lastErr = 'trang chặn bot';
-        if (challenges >= 8) break;
-        // Nguồn chặn bot theo số lượt tải: nghỉ dài rồi thử lại đúng chương.
-        pace = (pace + 2).clamp(5, 15);
-        if (!await _pause(60)) break;
-        continue;
-      } catch (e) {
-        fail++;
-        lastErr = e.toString().replaceFirst('Exception: ', '');
-        // 3 lần hỏng liên tiếp thường là bị chặn — dừng để khỏi đập tiếp.
-        if (++streak >= 3) break;
-        i++;
-        if (!await _pause(5)) break;
-      }
-      if (_dlCancel) break;
-      // Nhịp tối thiểu bằng prefetcher (5s) để tránh bị chặn. Nghỉ từng giây
-      // để Huỷ / rời màn có hiệu lực, không chờ hết 5–15s mới dừng.
-      if (covered < count && i < _chapters.length) {
-        if (!await _pause(pace)) break;
+    var translateAi = false;
+    final tr = ref.read(translationServiceProvider);
+    final hasCn = _chapters
+        .take(3)
+        .any((c) => CjkUtils.isChineseShort(c.title));
+    if (hasCn) {
+      final s = await tr.loadSettings();
+      if (s.aiConfig.hasKey && mounted) {
+        final pick = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Tải kèm dịch AI?'),
+            content: const Text(
+              'Truyện tiếng Trung: bạn có muốn AI dịch sẵn các chương khi tải không? '
+              '(Sẽ tốn lượt API theo số chương tải.)',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Chỉ tải gốc'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Tải + Dịch AI'),
+              ),
+            ],
+          ),
+        );
+        if (pick == null || !mounted) return;
+        translateAi = pick;
       }
     }
-    if (!mounted) return;
-    final err = fail > 0 ? ', $fail lỗi: $lastErr' : '';
-    final String msg;
-    if (_dlCancel) {
-      msg = downloaded > 0
-          ? 'Đã huỷ, tải được $downloaded chương$err'
-          : 'Đã huỷ$err';
-    } else if (downloaded == 0 && already > 0 && fail == 0) {
-      msg = 'Đã có đủ $already chương trong máy';
-    } else if (already > 0 && downloaded > 0) {
-      msg = 'Đã xong $covered chương, tải mới $downloaded$err';
-    } else {
-      msg = 'Đã tải $downloaded chương$err';
+    var started = false;
+    final ok = await StoryDownloader.start(
+      db: ref.read(appDbProvider),
+      fetcher: ref.read(webFetcherProvider),
+      adapters: ref.read(adapterRepoProvider),
+      storyUrl: widget.storyUrl,
+      fromChapterUrl: widget.currentChapterUrl,
+      maxCount: count < 0 ? null : count,
+      translator: tr,
+      translateWithAi: translateAi,
+      onStarted: () {
+        started = true;
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              count < 0
+                  ? 'Đang tải cả truyện ở nền. Có thể mở chương đọc bình thường.'
+                  : 'Đang tải $count chương ở nền. Có thể mở chương đọc bình thường.',
+            ),
+          ),
+        );
+      },
+    );
+    if (!mounted || ok || started) return;
+    final msg = StoryDownloader.state.value?.message;
+    if (msg != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
     }
-    setState(() {
-      _downloading = false;
-      _dlResult = msg;
-    });
   }
 
   Future<void> _addToLibraryFromToc() async {
@@ -589,12 +458,12 @@ class _TocScreenState extends ConsumerState<TocScreen> {
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'Làm mới mục lục',
-              onPressed: _loading || _downloading
-                  ? null
-                  : () => _load(force: true),
+              onPressed: _loading ? null : () => _load(force: true),
             ),
             PopupMenuButton<int>(
-              icon: _downloading
+              icon:
+                  (StoryDownloader.running &&
+                      StoryDownloader.state.value?.storyUrl == widget.storyUrl)
                   ? const SizedBox(
                       width: 20,
                       height: 20,
@@ -602,22 +471,13 @@ class _TocScreenState extends ConsumerState<TocScreen> {
                     )
                   : const Icon(Icons.download),
               tooltip: 'Tải trước chương',
-              enabled: !_downloading,
+              enabled: !StoryDownloader.running,
               onSelected: _downloadAhead,
               itemBuilder: (_) => const [
-                PopupMenuItem(
-                  value: -1,
-                  child: Text('Tải cả truyện (chạy nền)'),
-                ),
+                PopupMenuItem(value: -1, child: Text('Tải cả truyện')),
                 PopupMenuItem(value: 5, child: Text('Tải 5 chương tiếp')),
-                PopupMenuItem(
-                  value: 50,
-                  child: Text('Tải 50 chương tiếp (chạy nền)'),
-                ),
-                PopupMenuItem(
-                  value: 100,
-                  child: Text('Tải 100 chương tiếp (chạy nền)'),
-                ),
+                PopupMenuItem(value: 50, child: Text('Tải 50 chương tiếp')),
+                PopupMenuItem(value: 100, child: Text('Tải 100 chương tiếp')),
               ],
             ),
           ],
@@ -660,25 +520,6 @@ class _TocScreenState extends ConsumerState<TocScreen> {
                         TextButton(
                           onPressed: StoryDownloader.cancel,
                           child: const Text('Dừng'),
-                        ),
-                      ],
-                    ),
-                  ),
-                if (_downloading)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: LinearProgressIndicator(
-                            value: _dlTotal == 0 ? null : _dlDone / _dlTotal,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Text('$_dlDone/$_dlTotal'),
-                        TextButton(
-                          onPressed: () => setState(() => _dlCancel = true),
-                          child: const Text('Huỷ'),
                         ),
                       ],
                     ),

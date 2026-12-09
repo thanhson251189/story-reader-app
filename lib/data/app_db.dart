@@ -800,9 +800,11 @@ class AppDb {
       if (isDeletedStory) {
         await setSetting('lastUrl', '');
         await setSetting('lastTitle', '');
+        await setSetting('lastStoryUrl', '');
       }
     }
     for (final key in keys) {
+      await setStoryStatus(key, statusReading);
       await setSetting('storyDlResume:$key', '');
       await db.delete('library', where: 'story_url = ?', whereArgs: [key]);
       await db.delete('toc', where: 'story_url = ?', whereArgs: [key]);
@@ -849,7 +851,13 @@ class AppDb {
     // dính vị trí của chương cùng số ở nguồn cũ (nếu có).
     await savePosition(chapterUrl, 0);
     await setSetting('lastUrl', chapterUrl);
+    await setSetting('lastStoryUrl', newStoryUrl);
     await setSetting('lastTitle', title);
+    final statuses = await getStoryStatuses();
+    final oldStatus = statuses[normalizeChapterUrl(oldStoryUrl)];
+    if (oldStatus != null) {
+      await setStoryStatus(newStoryUrl, oldStatus);
+    }
     // Sửa từ "chỉ truyện này" là công sức người dùng dạy cho đúng bản dịch;
     // chép sang link nguồn mới để không phải nhập lại.
     final fixes = await getWordFixes();
@@ -1382,5 +1390,89 @@ class AppDb {
           await db.rawQuery('SELECT COUNT(*) FROM glossary'),
         ) ??
         0;
+  }
+
+  // ---- Vị trí đoạn đang nghe TTS (ttsPositions) ----
+
+  static const ttsPositionsKey = 'ttsPositions';
+  static const _maxTtsPositions = 100;
+
+  static Map<String, int> parseTtsPositions(String? raw) {
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return {};
+      final out = <String, int>{};
+      decoded.forEach((k, v) {
+        if (k is! String || k.isEmpty || v is! num) return;
+        final idx = v.toInt();
+        if (idx > 0) out[k] = idx;
+      });
+      return out;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<int> getTtsPara(String url) async {
+    final map = parseTtsPositions(await getSetting(ttsPositionsKey));
+    return map[normalizeChapterUrl(url)] ?? 0;
+  }
+
+  Future<void> saveTtsPara(String url, int paraIndex) async {
+    final norm = normalizeChapterUrl(url);
+    if (norm.isEmpty) return;
+    final map = parseTtsPositions(await getSetting(ttsPositionsKey));
+    final existed = map.remove(norm) != null;
+    if (paraIndex <= 0) {
+      if (!existed) return;
+    } else {
+      map[norm] = paraIndex;
+      while (map.length > _maxTtsPositions) {
+        map.remove(map.keys.first);
+      }
+    }
+    await setSetting(ttsPositionsKey, jsonEncode(map));
+  }
+
+  // ---- Trạng thái đọc truyện trong thư viện (storyStatuses) ----
+
+  static const storyStatusesKey = 'storyStatuses';
+  static const statusReading = 'reading';
+  static const statusCompleted = 'completed';
+  static const statusPaused = 'paused';
+
+  static Map<String, String> parseStoryStatuses(String? raw) {
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return {};
+      final out = <String, String>{};
+      decoded.forEach((k, v) {
+        if (k is! String || k.isEmpty) return;
+        if (v == statusCompleted || v == statusPaused) {
+          out[k] = v as String;
+        }
+      });
+      return out;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<Map<String, String>> getStoryStatuses() async =>
+      parseStoryStatuses(await getSetting(storyStatusesKey));
+
+  Future<void> setStoryStatus(String storyUrl, String status) async {
+    final norm = normalizeChapterUrl(storyUrl);
+    if (norm.isEmpty) return;
+    final map = await getStoryStatuses();
+    if (status == statusCompleted || status == statusPaused) {
+      if (map[norm] == status) return;
+      map[norm] = status;
+    } else {
+      if (map.remove(norm) == null) return;
+    }
+    await setSetting(storyStatusesKey, jsonEncode(map));
   }
 }

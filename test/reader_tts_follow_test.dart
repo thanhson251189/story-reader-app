@@ -81,6 +81,12 @@ class FakeTtsPlayer extends ChangeNotifier implements TtsPlayer {
   @override
   DateTime? sleepAt;
   @override
+  bool sleepAfterChapter = false;
+  @override
+  bool get hasSleepTimer => sleepAt != null || sleepAfterChapter;
+  @override
+  double rate = 1.0;
+  @override
   List<SpeakChunk> chunks = [];
   @override
   int get currentParaIndex => -1;

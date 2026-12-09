@@ -51,17 +51,18 @@ Future<ReaderTranslateAction?> showReaderTranslateSheet(
         final hasPreferredAi =
             settings.aiConfig.hasKey || installedPack != null;
         final engineLabel = switch (engineUsed) {
-          'ai' => 'Bản dịch AI Cloud${aiModel == null ? '' : ' ($aiModel)'}',
+          'ai' =>
+            'Bản dịch AI trực tuyến${aiModel == null ? '' : ' ($aiModel)'}',
           'local_mt' =>
-            'Bản dịch AI Offline (${LocalMtPack.byIdKey(aiModel).shortName})',
-          'convert' => 'Bản Convert Offline',
+            'Bản dịch AI trên máy (${LocalMtPack.byIdKey(aiModel).shortName})',
+          'convert' => 'Bản dịch nhanh (Từ điển)',
           _ => 'Bản gốc (không dịch)',
         };
         final activeAiSubtitle = settings.aiConfig.hasKey
-            ? 'Bằng AI Cloud (${settings.aiConfig.model})'
+            ? 'Bằng AI trực tuyến (${settings.aiConfig.model})'
             : (installedPack != null
-                  ? 'Bằng AI Offline (${installedPack!.shortName})'
-                  : 'Chưa nhập API Key Cloud hoặc tải model AI Offline');
+                  ? 'Bằng AI trên máy (${installedPack!.shortName})'
+                  : 'Chưa nhập mã khoá AI hoặc tải gói AI trên máy');
         return SafeArea(
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
@@ -347,7 +348,7 @@ Future<ReaderTranslateAction?> showReaderTranslateSheet(
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.tune),
-                  title: const Text('Cài đặt AI & VietPhrase'),
+                  title: const Text('Cài đặt dịch'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () async {
                     needsReload = true;
@@ -429,6 +430,7 @@ Future<bool> _runBatchTranslateFlow(
     currentTitle: 'Đang chuẩn bị...',
   );
   var finished = false;
+  var cancelling = false;
   String? errorMsg;
 
   await showDialog<void>(
@@ -446,6 +448,7 @@ Future<bool> _runBatchTranslateFlow(
                   storyUrl: storyUrl,
                   currentChapterUrl: currentChapterUrl,
                   maxChapters: picked < 0 ? null : picked,
+                  cancelToken: cancel,
                   onProgress: (p) {
                     if (!ctx.mounted) return;
                     setDlg(() => progress = p);
@@ -516,11 +519,13 @@ Future<bool> _runBatchTranslateFlow(
             actions: [
               if (!finished)
                 TextButton(
-                  onPressed: () {
-                    cancel.cancel();
-                    setDlg(() {});
-                  },
-                  child: const Text('Huỷ'),
+                  onPressed: cancelling
+                      ? null
+                      : () {
+                          cancel.cancel();
+                          setDlg(() => cancelling = true);
+                        },
+                  child: Text(cancelling ? 'Đang dừng...' : 'Huỷ'),
                 )
               else
                 FilledButton(

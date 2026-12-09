@@ -150,7 +150,7 @@ class BatchStoryTranslator {
         final adapter = adapters.forUrl(url);
         if (adapter != null) {
           if (fetchedWeb > 0 && webGap > Duration.zero) {
-            await Future<void>.delayed(webGap);
+            await _pause(webGap, cancelToken);
             if (cancelToken?.isCancelled == true) break;
           }
           try {
@@ -292,6 +292,7 @@ class BatchStoryTranslator {
           currentTitle: ch.title,
         ),
       );
+      if (cancelToken?.isCancelled == true) break;
     }
 
     return BatchTranslateProgress(
@@ -304,5 +305,16 @@ class BatchStoryTranslator {
       failed: failed,
       currentTitle: lastTitle,
     );
+  }
+
+  Future<void> _pause(Duration gap, BatchTranslateCancelToken? cancel) async {
+    const step = Duration(milliseconds: 200);
+    var left = gap;
+    while (left > Duration.zero) {
+      if (cancel?.isCancelled == true) return;
+      final slice = left < step ? left : step;
+      await Future<void>.delayed(slice);
+      left -= slice;
+    }
   }
 }

@@ -160,6 +160,10 @@ class _FakeTtsPlayer extends ChangeNotifier implements TtsPlayer {
   @override
   DateTime? sleepAt;
   @override
+  bool sleepAfterChapter = false;
+  @override
+  bool get hasSleepTimer => sleepAt != null || sleepAfterChapter;
+  @override
   double rate = 1.0;
   @override
   double pitch = 1.0;

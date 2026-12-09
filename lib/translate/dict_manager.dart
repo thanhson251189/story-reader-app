@@ -430,6 +430,26 @@ class DictManager {
     return engine.ruleCount;
   }
 
+  Future<int> downloadedBytes() async {
+    try {
+      final paths = [
+        await _vietPhraseSortedPath(),
+        await _communityNamesSortedPath(),
+        await _pronounsSortedPath(),
+        await _customPhienAmPath(),
+        await _customLuatNhanPath(),
+      ];
+      var total = 0;
+      for (final path in paths) {
+        final f = File(path);
+        if (await f.exists()) total += await f.length();
+      }
+      return total;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   Future<void> removeDownloadedVietPhrase() async {
     await _safeDelete(File(await _vietPhraseSortedPath()));
     await _safeDelete(File(await _communityNamesSortedPath()));

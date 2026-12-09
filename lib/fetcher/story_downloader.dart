@@ -54,6 +54,9 @@ class StoryDownloader {
 
   static String resumeKey(String storyUrl) => 'storyDlResume:$storyUrl';
 
+  @visibleForTesting
+  static Duration defaultGap = const Duration(seconds: 5);
+
   /// Trả false khi đang tải truyện khác hoặc chưa có mục lục để tải.
   /// [maxCount] != null: chỉ tải N chương tính từ [fromChapterUrl] (hoặc từ đầu
   /// mục lục nếu chưa biết chương hiện tại) thay vì tải cả truyện; vẫn chạy nền
@@ -65,7 +68,7 @@ class StoryDownloader {
     required String storyUrl,
     String? fromChapterUrl,
     int? maxCount,
-    Duration gap = const Duration(seconds: 5),
+    Duration? gap,
     VoidCallback? onStarted,
     TranslationService? translator,
     bool translateWithAi = false,
@@ -142,8 +145,10 @@ class StoryDownloader {
     var fail = 0;
     var streak = 0;
     var challenges = 0;
-    var pace = gap;
+    var pace = gap ?? defaultGap;
+    var aiFail = 0;
     String? lastErr;
+    String? lastAiErr;
 
     while (i < endIdx && !_cancel) {
       final url = toc[i].url;
@@ -165,7 +170,15 @@ class StoryDownloader {
         }
         await db.pinChapter(url);
         if (translateWithAi && translator != null) {
-          await translator.prefetchAiIfNeeded(cached, storyUrl: storyUrl);
+          final aiErr = await translator.prefetchAiIfNeeded(
+            cached,
+            storyUrl: storyUrl,
+            ignoreAheadLimit: true,
+          );
+          if (aiErr != null) {
+            aiFail++;
+            lastAiErr = aiErr;
+          }
           if (!_cancel) await _pause(const Duration(milliseconds: 600));
         }
         streak = 0;
@@ -197,31 +210,34 @@ class StoryDownloader {
     final stop = _cancel;
     _cancel = false;
     final done = state.value?.done ?? (isPartial ? covered : i);
+    final aiWarn = aiFail > 0
+        ? ' ($aiFail chương chưa dịch AI được: ${lastAiErr ?? 'lỗi kết nối'})'
+        : '';
     final String msg;
     if (isPartial) {
       final err = fail > 0 ? ', $fail lỗi: ${lastErr ?? ''}' : '';
       if (stop) {
         msg = fetched > 0
-            ? 'Đã huỷ, tải được $fetched chương$err'
-            : 'Đã huỷ$err';
+            ? 'Đã huỷ, tải được $fetched chương$err$aiWarn'
+            : 'Đã huỷ$err$aiWarn';
       } else if (fetched == 0 && already > 0 && fail == 0) {
-        msg = 'Đã có đủ $already chương trong máy';
+        msg = 'Đã có đủ $already chương trong máy$aiWarn';
       } else if (already > 0 && fetched > 0) {
-        msg = 'Đã xong $covered chương, tải mới $fetched$err';
+        msg = 'Đã xong $covered chương, tải mới $fetched$err$aiWarn';
       } else {
-        msg = 'Đã tải $fetched chương$err';
+        msg = 'Đã tải $fetched chương$err$aiWarn';
       }
     } else if (stop) {
-      msg = 'Đã dừng ở chương $done/${toc.length}';
+      msg = 'Đã dừng ở chương $done/${toc.length}$aiWarn';
     } else if (i >= toc.length) {
       await db.setSetting(resumeKey(storyUrl), '');
       msg = fail > 0
-          ? 'Đã tải $done/${toc.length} chương, $fail lỗi: ${lastErr ?? ''}'
-          : 'Đã tải xong $done/${toc.length} chương';
+          ? 'Đã tải $done/${toc.length} chương, $fail lỗi: ${lastErr ?? ''}$aiWarn'
+          : 'Đã tải xong $done/${toc.length} chương$aiWarn';
     } else {
       msg = done > 0
-          ? 'Tạm dừng ở $done/${toc.length}: ${lastErr ?? 'lỗi mạng'}'
-          : 'Không tải được: ${lastErr ?? 'lỗi mạng'}';
+          ? 'Tạm dừng ở $done/${toc.length}: ${lastErr ?? 'lỗi mạng'}$aiWarn'
+          : 'Không tải được: ${lastErr ?? 'lỗi mạng'}$aiWarn';
     }
     state.value = state.value?.copyWith(message: msg);
     return true;

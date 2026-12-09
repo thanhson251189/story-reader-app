@@ -19,9 +19,11 @@ import '../data/app_db.dart';
 import '../data/backup.dart';
 import '../sources/registry.dart';
 import '../sources/sources_screen.dart';
+import '../translate/local_mt_models.dart';
 import '../translate/translation_service.dart';
 import '../translate/translation_settings_screen.dart';
 import '../update/app_updater.dart';
+import 'storage_screen.dart';
 import 'word_fix_screen.dart';
 
 /// Tab Cài đặt: thông tin app (phiên bản đang chạy, kiểm tra bản mới) và các
@@ -46,7 +48,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _checkingUpdate = false;
   bool _busy = false; // đang sao lưu / phục hồi
   int _wordFixCount = 0; // số cụm từ sửa lỗi người dùng đã dạy
-  String _translateSummary = 'Hybrid (Convert + AI)';
+  String _translateSummary = 'Tự động dịch khi mở truyện tiếng Trung';
+  String _storageSummary = 'Dọn chương lưu tạm, gói dịch đã tải';
 
   @override
   void initState() {
@@ -73,11 +76,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             '0') ==
         '1';
     final fixes = await ref.read(appDbProvider).getWordFixes();
-    final tr = await ref.read(translationServiceProvider).loadSettings();
+    final svc = ref.read(translationServiceProvider);
+    final tr = await svc.loadSettings();
+    final localPack = await svc.resolveInstalledLocalPack(tr);
     final trLabel = !tr.autoChinese
-        ? 'Tắt tự động dịch'
-        : '${TranslationService.modeLabel(tr.defaultMode)}'
-              '${tr.aiConfig.hasKey ? ' · Đã có API Key' : ' · Chưa có API Key'}';
+        ? 'Đang tắt'
+        : tr.aiConfig.hasKey
+        ? '${TranslationService.modeLabel(tr.defaultMode)} · AI trực tuyến'
+        : localPack != null
+        ? '${TranslationService.modeLabel(tr.defaultMode)} · AI trên máy'
+        : 'Tự động dịch khi mở truyện tiếng Trung';
+    var cacheCount = 0;
+    try {
+      cacheCount = await ref.read(appDbProvider).webCacheCount();
+    } catch (_) {}
+    var extraBytes = await svc.dict.downloadedBytes();
+    for (final pack in LocalMtPack.all) {
+      extraBytes += await svc.localMtManager.installedBytes(pack);
+    }
+    final mbText = extraBytes > 0
+        ? ' · ${(extraBytes / (1024 * 1024)).toStringAsFixed(1)} MB tải thêm'
+        : '';
+    final storageLabel = '$cacheCount chương lưu tạm$mbText';
     final themeMode = parseAppThemeMode(
       await ref.read(appDbProvider).getSetting('appThemeMode'),
     );
@@ -92,6 +112,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         _themeMode = themeMode;
         _wordFixCount = fixes.length;
         _translateSummary = trLabel;
+        _storageSummary = storageLabel;
       });
     }
   }
@@ -550,6 +571,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     'Ghép dữ liệu từ file sao lưu vào máy này',
                   ),
                   onTap: _busy || _checkingUpdate ? null : _restore,
+                ),
+                ListTile(
+                  leading: const Icon(Icons.storage_outlined),
+                  title: const Text('Quản lý bộ nhớ & dữ liệu tải về'),
+                  subtitle: Text(_storageSummary),
+                  trailing: const Icon(Icons.arrow_forward),
+                  onTap: _busy || _checkingUpdate
+                      ? null
+                      : () async {
+                          await Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const StorageScreen(),
+                            ),
+                          );
+                          await _load();
+                        },
                 ),
               ],
             ),

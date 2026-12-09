@@ -7,23 +7,46 @@ import 'package:story_reader/adapters/adapter_repository.dart';
 import 'package:story_reader/core/models.dart';
 import 'package:story_reader/core/providers.dart';
 import 'package:story_reader/data/app_db.dart';
+import 'package:story_reader/fetcher/story_downloader.dart';
 import 'package:story_reader/fetcher/web_fetcher.dart';
 import 'package:story_reader/reader/toc_screen.dart';
 
-/// Tải trước từ mục lục: rời màn phải dừng, và chương đã có trong máy tính vào
-/// đúng N chương user xin — không tải thêm cho đủ N chương mới.
+/// Tải trước từ mục lục: mọi mức (5/50/100/cả truyện) chạy chung qua
+/// StoryDownloader tầng nền nên rời màn vẫn tải tiếp, chương có sẵn vẫn tính
+/// vào N chương user xin và được ghim, bấm Dừng là dừng ngay.
 class _TocDb extends AppDb {
   final toc = <String, List<ChapterRef>>{};
   final cachedUrls = <String>{};
   final pinned = <String>[];
   final contents = <String, ChapterContent>{};
   final filled = <String>[];
+  final settings = <String, String>{};
+
+  @override
+  Future<String?> getSetting(String key) async => settings[key];
+
+  @override
+  Future<void> setSetting(String key, String value) async {
+    settings[key] = value;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> getLibrary() async => const [];
 
   @override
   Future<List<ChapterRef>> getToc(String storyUrl) async => toc[storyUrl] ?? [];
 
   @override
   Future<Set<String>> getCachedChapterUrls() async => Set.of(cachedUrls);
+
+  @override
+  Future<ChapterContent?> getCachedChapter(String url) async {
+    if (contents.containsKey(url)) return contents[url];
+    if (cachedUrls.contains(url)) {
+      return ChapterContent(url: url, title: 't', paragraphs: const ['cũ']);
+    }
+    return null;
+  }
 
   @override
   Future<Set<String>> openedChapterUrls() async => const {};
@@ -53,7 +76,10 @@ class _TocDb extends AppDb {
   }
 
   @override
-  Future<void> cacheChapter(ChapterContent c, {bool touchFetchedAt = true}) async {
+  Future<void> cacheChapter(
+    ChapterContent c, {
+    bool touchFetchedAt = true,
+  }) async {
     cachedUrls.add(c.url);
     contents[c.url] = c;
   }
@@ -96,11 +122,19 @@ void main() {
   late _Fetcher fetcher;
 
   setUp(() {
+    StoryDownloader.dismiss();
+    StoryDownloader.defaultGap = Duration.zero;
     db = _TocDb();
     db.toc[story] = [
       for (var i = 1; i <= 8; i++) ChapterRef(title: 'Chương $i', url: ch(i)),
     ];
     fetcher = _Fetcher();
+  });
+
+  tearDown(() {
+    StoryDownloader.cancel();
+    StoryDownloader.dismiss();
+    StoryDownloader.defaultGap = const Duration(seconds: 5);
   });
 
   Future<void> pumpToc(WidgetTester tester, {required bool canPop}) async {
@@ -153,8 +187,6 @@ void main() {
     await tester.tap(find.text('Tải 5 chương tiếp'));
   }
 
-  /// Pop đúng route mục lục. pageBack chỉ pop route trên cùng — lúc menu tải
-  /// còn đang đóng thì đó là menu, mục lục không dispose, vòng tải chạy tiếp.
   void leaveToc(WidgetTester tester) {
     Navigator.of(tester.element(find.byType(TocScreen)))
         .popUntil((route) => route.isFirst);
@@ -171,8 +203,6 @@ void main() {
     expect(fetcher.fetched, [ch(4), ch(5)]);
     expect(db.pinned, containsAll([ch(1), ch(2), ch(3), ch(4), ch(5)]));
     expect(db.pinned, isNot(contains(ch(6))));
-    // Chương tải từ mục lục phải qua fillNav và cache giữ next_url, nếu không
-    // chuỗi tải trước/nghe tự sang chương kế đứt ở đây.
     expect(db.filled, [ch(4), ch(5)]);
     expect(db.contents[ch(4)]?.nextUrl, ch(5));
     expect(find.text('Đã xong 5 chương, tải mới 2'), findsOneWidget);
@@ -189,7 +219,7 @@ void main() {
     expect(find.text('Đã có đủ 5 chương trong máy'), findsOneWidget);
   });
 
-  testWidgets('rời mục lục giữa lúc đang tải thì không tải chương kế', (
+  testWidgets('rời mục lục khi đang tải 5 chương vẫn tải đủ ở nền', (
     tester,
   ) async {
     fetcher.gate = Completer<void>();
@@ -199,45 +229,26 @@ void main() {
     expect(fetcher.fetched, [ch(1)]);
 
     leaveToc(tester);
-    // Pop có animation: dispose (và cờ huỷ) chạy khi animation xong, không phải
-    // ngay lúc pop. Phải để animation kết thúc trước khi thả request đang bay.
     await tester.pumpAndSettle();
     expect(find.byType(TocScreen), findsNothing);
 
     fetcher.gate!.complete();
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 30));
+    await tester.pumpAndSettle();
 
-    expect(fetcher.fetched, [ch(1)]);
+    expect(fetcher.fetched, [ch(1), ch(2), ch(3), ch(4), ch(5)]);
+    expect(StoryDownloader.state.value?.message, 'Đã tải 5 chương');
   });
 
-  testWidgets(
-    'rời mục lục trong lúc nghỉ giữa hai chương thì dừng trong 1 giây',
-    (tester) async {
-      await pumpToc(tester, canPop: true);
-      await tapDownload(tester);
-      await tester.pump();
-      expect(fetcher.fetched, [ch(1)]);
-
-      leaveToc(tester);
-      await tester.pump();
-      expect(find.byType(TocScreen), findsNothing);
-
-      await tester.pump(const Duration(seconds: 20));
-
-      expect(fetcher.fetched, [ch(1)]);
-    },
-  );
-
-  testWidgets('bấm Huỷ trong lúc nghỉ thì không tải tiếp', (tester) async {
+  testWidgets('bấm Dừng trong lúc nghỉ thì không tải tiếp', (tester) async {
+    StoryDownloader.defaultGap = const Duration(seconds: 5);
     await pumpToc(tester, canPop: false);
     await tapDownload(tester);
     await tester.pump();
     expect(fetcher.fetched, [ch(1)]);
 
-    await tester.tap(find.text('Huỷ'));
+    await tester.tap(find.text('Dừng'));
     await tester.pump();
-    await tester.pump(const Duration(seconds: 20));
+    await tester.pump(const Duration(seconds: 6));
 
     expect(fetcher.fetched, [ch(1)]);
     expect(find.textContaining('Đã huỷ'), findsOneWidget);

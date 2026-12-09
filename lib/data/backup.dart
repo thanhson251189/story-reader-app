@@ -139,6 +139,8 @@ class DataBackup {
       final incoming = '$rawVal';
       final merged = switch (key) {
         AppDb.wordFixesKey => _mergeWordFixes(existing[key], incoming),
+        AppDb.storyStatusesKey => _mergeStoryStatuses(existing[key], incoming),
+        AppDb.ttsPositionsKey => _mergeTtsPositions(existing[key], incoming),
         'installedAdapters' => _mergeAdapters(existing[key], incoming),
         'adapterNames' => _mergeNames(existing[key], incoming),
         SourceRegistry.adultDomainsKey => _mergeAdultDomains(
@@ -231,6 +233,22 @@ class DataBackup {
     final union = {...parse(existingRaw), ...parse(incomingRaw)}.toList()
       ..sort();
     return jsonEncode(union);
+  }
+
+  String _mergeStoryStatuses(String? existingRaw, String incomingRaw) {
+    final merged = {
+      ...AppDb.parseStoryStatuses(incomingRaw),
+      ...AppDb.parseStoryStatuses(existingRaw),
+    };
+    return jsonEncode(merged);
+  }
+
+  String _mergeTtsPositions(String? existingRaw, String incomingRaw) {
+    final merged = {
+      ...AppDb.parseTtsPositions(incomingRaw),
+      ...AppDb.parseTtsPositions(existingRaw),
+    };
+    return jsonEncode(merged);
   }
 
   Future<void> _mergeLibrary(Transaction txn, List<dynamic> rows) async {

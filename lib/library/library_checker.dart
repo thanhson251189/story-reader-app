@@ -84,6 +84,7 @@ class LibraryChecker {
     Duration gap = storyGap,
     // Chỉ kiểm nguồn có API JSON, không dùng WebView — dành cho worker nền.
     bool apiOnly = false,
+    bool skipInactive = true,
   }) async {
     if (_running) {
       return const LibraryCheckResult(0, [], ran: false);
@@ -93,9 +94,20 @@ class LibraryChecker {
     progress.value = 'Đang bắt đầu';
     try {
       final lib = items ?? await db.getLibrary();
-      final targets = lib
-          .where((i) => !(i['story_url'] as String? ?? '').startsWith('book:'))
-          .toList();
+      final statuses = skipInactive
+          ? await db.getStoryStatuses()
+          : const <String, String>{};
+      final targets = lib.where((i) {
+        final sUrl = i['story_url'] as String? ?? '';
+        if (sUrl.startsWith('book:')) return false;
+        if (skipInactive) {
+          final st = statuses[normalizeChapterUrl(sUrl)];
+          if (st == AppDb.statusCompleted || st == AppDb.statusPaused) {
+            return false;
+          }
+        }
+        return true;
+      }).toList();
       var fresh = 0;
       var succeeded = 0;
       final freshTitles = <String>[];

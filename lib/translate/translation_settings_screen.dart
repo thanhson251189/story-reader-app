@@ -360,7 +360,7 @@ class _TranslationSettingsScreenState
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Bộ máy mặc định',
+                              'Cách dịch mặc định',
                               style: theme.textTheme.bodyMedium,
                             ),
                             const SizedBox(height: 8),
@@ -371,10 +371,10 @@ class _TranslationSettingsScreenState
                                 runSpacing: 6,
                                 children: [
                                   for (final m in const [
-                                    (TranslationMode.hybrid, 'Hybrid'),
-                                    (TranslationMode.localAi, 'AI Offline'),
-                                    (TranslationMode.ai, 'AI Cloud'),
-                                    (TranslationMode.convert, 'Convert'),
+                                    (TranslationMode.hybrid, 'Tự động'),
+                                    (TranslationMode.localAi, 'AI trên máy'),
+                                    (TranslationMode.ai, 'AI trực tuyến'),
+                                    (TranslationMode.convert, 'Dịch nhanh'),
                                     (TranslationMode.off, 'Tắt'),
                                   ])
                                     ChoiceChip(
@@ -393,8 +393,7 @@ class _TranslationSettingsScreenState
                             ),
                             const SizedBox(height: 6),
                             Text(
-                              'Hybrid: mở chương tức thì bằng Convert offline, rồi tự nâng cấp mượt trong nền '
-                              '(ưu tiên AI Cloud nếu có key, hoặc AI Offline ONNX nếu đã tải model).',
+                              'Tự động: mở chương ngay bằng từ điển, rồi tự nâng cấp bằng AI (trực tuyến nếu có mã, hoặc AI trên máy nếu đã tải).',
                               style: theme.textTheme.bodySmall,
                             ),
                           ],
@@ -459,7 +458,7 @@ class _TranslationSettingsScreenState
                   ),
                 ),
 
-                _section('AI Dịch Offline (ONNX — Moxhi / Hachimi)'),
+                _section('AI dịch không cần mạng (tải về máy)'),
                 Card(
                   margin: const EdgeInsets.symmetric(horizontal: 12),
                   child: Column(
@@ -593,7 +592,7 @@ class _TranslationSettingsScreenState
                   ),
                 ),
 
-                _section('AI Dịch Cloud (Gemini / DeepSeek / OpenAI)'),
+                _section('AI dịch trực tuyến (dùng mã riêng)'),
                 Card(
                   margin: const EdgeInsets.symmetric(horizontal: 12),
                   child: Padding(
@@ -629,8 +628,8 @@ class _TranslationSettingsScreenState
                           onChanged: (_) => _saveProviderFields(_provider),
                           decoration: InputDecoration(
                             labelText:
-                                'API Key (${AiConfig.providerLabel(_provider)})',
-                            hintText: 'Dán API key của bạn vào đây',
+                                'Mã khoá API (${AiConfig.providerLabel(_provider)})',
+                            hintText: 'Dán mã khoá của bạn vào đây',
                             suffixIcon: IconButton(
                               icon: Icon(
                                 _obscureKey
@@ -648,7 +647,7 @@ class _TranslationSettingsScreenState
                             controller: _baseUrlCtrl,
                             onChanged: (_) => _saveProviderFields(_provider),
                             decoration: const InputDecoration(
-                              labelText: 'Base URL',
+                              labelText: 'Địa chỉ máy chủ (nâng cao)',
                               hintText: 'https://openrouter.ai/api/v1',
                             ),
                           ),
@@ -657,7 +656,9 @@ class _TranslationSettingsScreenState
                         TextField(
                           controller: _modelCtrl,
                           onChanged: (_) => _saveProviderFields(_provider),
-                          decoration: const InputDecoration(labelText: 'Model'),
+                          decoration: const InputDecoration(
+                            labelText: 'Phiên bản AI',
+                          ),
                         ),
                         const SizedBox(height: 8),
                         Wrap(
@@ -706,7 +707,7 @@ class _TranslationSettingsScreenState
                               v,
                             ),
                             decoration: const InputDecoration(
-                              labelText: 'System Prompt tuỳ chỉnh',
+                              labelText: 'Hướng dẫn văn phong riêng',
                               hintText: 'Mô tả văn phong, cách xưng hô bạn muốn AI áp dụng...',
                             ),
                           ),
@@ -745,21 +746,18 @@ class _TranslationSettingsScreenState
                   ),
                 ),
 
-                _section('Convert Offline (Chuẩn QuickTranslator)'),
+                _section('Từ điển dịch nhanh (không cần mạng)'),
                 Card(
                   margin: const EdgeInsets.symmetric(horizontal: 12),
                   child: Column(
                     children: [
                       ListTile(
                         leading: const Icon(Icons.menu_book_outlined),
-                        title: const Text('Từ điển QuickTranslator & Hán-Việt'),
+                        title: const Text('Gói từ điển dịch nhanh'),
                         subtitle: Text(
-                          'Hán-Việt: ${_dictStatus?.phienAmCount ?? 0} chữ · '
-                          'Đại từ: ${_dictStatus?.pronounsCount ?? 0} · '
-                          'Luật Nhân: ${_dictStatus?.luatNhanCount ?? 0}\n'
-                          'Tiên hiệp core: ${_dictStatus?.coreCount ?? 0} · '
-                          'VietPhrase: ${_dictStatus?.hasFullVietPhrase == true ? '${_dictStatus!.vietPhraseCount} cụm' : 'Chưa tải'} · '
-                          'Names: ${_dictStatus?.communityNamesCount ?? 0}',
+                          _dictStatus?.hasFullVietPhrase == true
+                              ? 'Đã tải đầy đủ (${_dictStatus!.vietPhraseCount} cụm · ${_dictStatus!.communityNamesCount} tên riêng)'
+                              : 'Đang dùng từ điển gọn có sẵn — bấm Tải gói đầy đủ để dịch sát nghĩa hơn',
                         ),
                       ),
                       if (_downloadingDict)
@@ -803,45 +801,9 @@ class _TranslationSettingsScreenState
                               icon: const Icon(Icons.download_outlined),
                               label: Text(
                                 _dictStatus?.hasFullPack == true
-                                    ? 'Cập nhật gói QuickTranslator'
-                                    : 'Tải gói QuickTranslator (~30MB)',
+                                    ? 'Cập nhật gói từ điển'
+                                    : 'Tải gói từ điển đầy đủ (~30MB)',
                               ),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: _downloadingDict
-                                  ? null
-                                  : () => _importDictFile(
-                                      _DictFileKind.vietPhrase,
-                                    ),
-                              icon: const Icon(Icons.folder_open_outlined),
-                              label: const Text('Nhập VietPhrase.txt'),
-                            ),
-                            OutlinedButton(
-                              onPressed: _downloadingDict
-                                  ? null
-                                  : () =>
-                                        _importDictFile(_DictFileKind.luatNhan),
-                              child: const Text('Nhập LuatNhan.txt'),
-                            ),
-                            OutlinedButton(
-                              onPressed: _downloadingDict
-                                  ? null
-                                  : () =>
-                                        _importDictFile(_DictFileKind.pronouns),
-                              child: const Text('Nhập Pronouns.txt'),
-                            ),
-                            OutlinedButton(
-                              onPressed: _downloadingDict
-                                  ? null
-                                  : () =>
-                                        _importDictFile(_DictFileKind.phienAm),
-                              child: const Text('Nhập PhienAm.txt'),
-                            ),
-                            OutlinedButton(
-                              onPressed: _downloadingDict
-                                  ? null
-                                  : () => _importDictFile(_DictFileKind.names),
-                              child: const Text('Nhập Names.txt'),
                             ),
                             if (_dictStatus?.hasFullPack == true)
                               TextButton(
@@ -871,7 +833,7 @@ class _TranslationSettingsScreenState
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Xưng hô Convert mặc định',
+                              'Xưng hô mặc định',
                               style: theme.textTheme.bodyMedium,
                             ),
                             const SizedBox(height: 8),
@@ -912,49 +874,123 @@ class _TranslationSettingsScreenState
                         ),
                       ),
                       const Divider(height: 1),
-                      SwitchListTile(
-                        title: const Text(
-                          'Áp dụng Luật Nhân (QuickTranslator)',
-                        ),
+                      ExpansionTile(
+                        title: const Text('Tuỳ chọn nâng cao'),
                         subtitle: const Text(
-                          'Đảo cấu trúc câu ("在...面前", "把...", "比...", "一边...一边...", "虽然...但是...") cho tự nhiên hơn',
+                          'Nhập file từ điển lẻ & tinh chỉnh ngữ pháp',
                         ),
-                        value: _useLuatNhan,
-                        onChanged: (v) async {
-                          setState(() => _useLuatNhan = v);
-                          await db.setSetting(
-                            TranslationService.keyUseLuatNhan,
-                            v ? '1' : '0',
-                          );
-                        },
-                      ),
-                      SwitchListTile(
-                        title: const Text('Lọc hư từ thừa (了, 着, 地, 得)'),
-                        subtitle: const Text(
-                          'Bỏ các trợ từ dư thừa để đọc và nghe TTS không bị dính chữ "liễu/trứ"',
-                        ),
-                        value: _filterParticles,
-                        onChanged: (v) async {
-                          setState(() => _filterParticles = v);
-                          await db.setSetting(
-                            TranslationService.keyFilterParticles,
-                            v ? '1' : '0',
-                          );
-                        },
-                      ),
-                      SwitchListTile(
-                        title: const Text('Đảo ngữ cơ bản (chữ "的")'),
-                        subtitle: const Text(
-                          'Đảo cụm sở hữu ngắn "A 的 B" → "B của A" cho dễ đọc',
-                        ),
-                        value: _invertDe,
-                        onChanged: (v) async {
-                          setState(() => _invertDe = v);
-                          await db.setSetting(
-                            TranslationService.keyInvertDe,
-                            v ? '1' : '0',
-                          );
-                        },
+                        initiallyExpanded: false,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Hán-Việt: ${_dictStatus?.phienAmCount ?? 0} · '
+                                  'Đại từ: ${_dictStatus?.pronounsCount ?? 0} · '
+                                  'Luật Nhân: ${_dictStatus?.luatNhanCount ?? 0} · '
+                                  'Tiên hiệp: ${_dictStatus?.coreCount ?? 0}',
+                                  style: theme.textTheme.bodySmall,
+                                ),
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: [
+                                    OutlinedButton.icon(
+                                      onPressed: _downloadingDict
+                                          ? null
+                                          : () => _importDictFile(
+                                              _DictFileKind.vietPhrase,
+                                            ),
+                                      icon: const Icon(
+                                        Icons.folder_open_outlined,
+                                      ),
+                                      label: const Text('Nhập VietPhrase.txt'),
+                                    ),
+                                    OutlinedButton(
+                                      onPressed: _downloadingDict
+                                          ? null
+                                          : () => _importDictFile(
+                                              _DictFileKind.luatNhan,
+                                            ),
+                                      child: const Text('Nhập LuatNhan.txt'),
+                                    ),
+                                    OutlinedButton(
+                                      onPressed: _downloadingDict
+                                          ? null
+                                          : () => _importDictFile(
+                                              _DictFileKind.pronouns,
+                                            ),
+                                      child: const Text('Nhập Pronouns.txt'),
+                                    ),
+                                    OutlinedButton(
+                                      onPressed: _downloadingDict
+                                          ? null
+                                          : () => _importDictFile(
+                                              _DictFileKind.phienAm,
+                                            ),
+                                      child: const Text('Nhập PhienAm.txt'),
+                                    ),
+                                    OutlinedButton(
+                                      onPressed: _downloadingDict
+                                          ? null
+                                          : () => _importDictFile(
+                                              _DictFileKind.names,
+                                            ),
+                                      child: const Text('Nhập Names.txt'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          SwitchListTile(
+                            title: const Text(
+                              'Áp dụng Luật Nhân (QuickTranslator)',
+                            ),
+                            subtitle: const Text(
+                              'Đảo cấu trúc câu ("在...面前", "把...", "比...", "一边...一边...", "虽然...但是...") cho tự nhiên hơn',
+                            ),
+                            value: _useLuatNhan,
+                            onChanged: (v) async {
+                              setState(() => _useLuatNhan = v);
+                              await db.setSetting(
+                                TranslationService.keyUseLuatNhan,
+                                v ? '1' : '0',
+                              );
+                            },
+                          ),
+                          SwitchListTile(
+                            title: const Text('Lọc hư từ thừa (了, 着, 地, 得)'),
+                            subtitle: const Text(
+                              'Bỏ các trợ từ dư thừa để đọc và nghe TTS không bị dính chữ "liễu/trứ"',
+                            ),
+                            value: _filterParticles,
+                            onChanged: (v) async {
+                              setState(() => _filterParticles = v);
+                              await db.setSetting(
+                                TranslationService.keyFilterParticles,
+                                v ? '1' : '0',
+                              );
+                            },
+                          ),
+                          SwitchListTile(
+                            title: const Text('Đảo ngữ cơ bản (chữ "的")'),
+                            subtitle: const Text(
+                              'Đảo cụm sở hữu ngắn "A 的 B" → "B của A" cho dễ đọc',
+                            ),
+                            value: _invertDe,
+                            onChanged: (v) async {
+                              setState(() => _invertDe = v);
+                              await db.setSetting(
+                                TranslationService.keyInvertDe,
+                                v ? '1' : '0',
+                              );
+                            },
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -965,7 +1001,7 @@ class _TranslationSettingsScreenState
                   margin: const EdgeInsets.symmetric(horizontal: 12),
                   child: ListTile(
                     leading: const Icon(Icons.translate_outlined),
-                    title: const Text('Từ điển tên riêng (Glossary / Names)'),
+                    title: const Text('Từ điển tên riêng (nhân vật, địa danh)'),
                     subtitle: Text(
                       _glossaryCount == 0
                           ? 'Chưa có mục nào — thêm tên nhân vật, tông môn để AI/Convert dịch nhất quán'

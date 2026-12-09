@@ -67,6 +67,10 @@ class TtsPlayer extends ChangeNotifier {
   String? get readingStoryUrl => _readingStoryUrl;
   Timer? _sleepTimer;
   DateTime? sleepAt;
+  bool sleepAfterChapter = false;
+  bool get hasSleepTimer => sleepAt != null || sleepAfterChapter;
+  int _lastSavedPara = -1;
+  String? _lastSavedUrl;
   bool _disposed = false;
   int _gen = 0;
   // Chỉ tăng khi người dùng chọn một chương cụ thể (phát, nhảy chương).
@@ -519,6 +523,7 @@ class TtsPlayer extends ChangeNotifier {
       }
       await _waitResume(gen);
       if (gen != _gen) return;
+      _persistTtsPara();
       _notify();
       final done = Completer<void>();
       _chunkDone = done;
@@ -720,6 +725,22 @@ class TtsPlayer extends ChangeNotifier {
   Future<void> _chapterDone() async {
     final nav = _navGen;
     debugPrint('TTS chapter done: ${chapter?.title}');
+    final finishedUrl = chapter?.url;
+    if (finishedUrl != null) {
+      _lastSavedUrl = finishedUrl;
+      _lastSavedPara = 0;
+      unawaited(db.saveTtsPara(finishedUrl, 0).catchError((_) {}));
+    }
+    final stopAfterThis = sleepAfterChapter;
+    if (stopAfterThis) {
+      sleepAfterChapter = false;
+      playing = false;
+      synthesizing = false;
+      await _audio.stop();
+      await _deactivateAudioSession();
+      await WakelockPlus.disable();
+      _notify();
+    }
     final next = chapter?.nextUrl;
     if (next == null) {
       if (nav != _navGen) return;
@@ -797,6 +818,7 @@ class TtsPlayer extends ChangeNotifier {
     // cập nhật dòng "đang đọc" trong thư viện, kể cả khi chương lấy từ cache.
     final storyUrl = await _storyUrlForFix(url, override: storyUrlOverride);
     await db.setSetting('lastUrl', url);
+    await db.setSetting('lastStoryUrl', storyUrl);
     await db.touchLibrary(storyUrl, url);
     unawaited(prefetcher.prefetch(c.nextUrl));
     final translated = translator == null
@@ -821,6 +843,7 @@ class TtsPlayer extends ChangeNotifier {
 
   Future<void> pause() async {
     if (!playing) return;
+    _persistTtsPara();
     playing = false;
     synthesizing = false;
     await _audio.pause();
@@ -847,6 +870,9 @@ class TtsPlayer extends ChangeNotifier {
   }
 
   Future<void> stop() async {
+    if (chapter != null && chunks.isNotEmpty) {
+      _persistTtsPara();
+    }
     _gen++;
     playing = false;
     loading = false;
@@ -898,6 +924,7 @@ class TtsPlayer extends ChangeNotifier {
   Future<void> _skipTo(int i) async {
     if (!playing) {
       _index = i;
+      _persistTtsPara();
       _notify();
       return;
     }
@@ -1004,6 +1031,16 @@ class TtsPlayer extends ChangeNotifier {
     _notify();
   }
 
+  void _persistTtsPara() {
+    final c = chapter;
+    final para = currentParaIndex;
+    if (c == null || para < 0) return;
+    if (c.url == _lastSavedUrl && para == _lastSavedPara) return;
+    _lastSavedUrl = c.url;
+    _lastSavedPara = para;
+    unawaited(db.saveTtsPara(c.url, para).catchError((_) {}));
+  }
+
   void setSleepTimer(int minutes) {
     cancelSleepTimer();
     if (minutes <= 0) return;
@@ -1017,11 +1054,18 @@ class TtsPlayer extends ChangeNotifier {
     _notify();
   }
 
+  void setSleepAfterChapter() {
+    cancelSleepTimer();
+    sleepAfterChapter = true;
+    _notify();
+  }
+
   void cancelSleepTimer() {
-    final had = _sleepTimer != null || sleepAt != null;
+    final had = _sleepTimer != null || sleepAt != null || sleepAfterChapter;
     _sleepTimer?.cancel();
     _sleepTimer = null;
     sleepAt = null;
+    sleepAfterChapter = false;
     if (had) _notify();
   }
 

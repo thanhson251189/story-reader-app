@@ -354,6 +354,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   final TextEditingController _searchCtrl = TextEditingController();
   int _flashPara = -1;
   Timer? _flashTimer;
+  String? _lastAutoAiError;
   late final TtsPlayer _player;
 
   static const _themes = {
@@ -632,6 +633,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       final translated = await _applyChapterTranslation(cc, storyUrl, loadGen);
       if (translated == null || !mounted || loadGen != _loadGen) return;
       await db.setSetting('lastUrl', url);
+      await db.setSetting('lastStoryUrl', storyUrl);
       final storyName = widget.storyTitle?.trim();
       final label = (storyName != null && storyName.isNotEmpty)
           ? storyName
@@ -640,6 +642,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       await db.touchLibrary(storyUrl, url);
       unawaited(ref.read(chapterPrefetcherProvider).prefetch(cc.nextUrl));
       final saved = await db.getPosition(url);
+      final ttsPara = (saved == null || saved <= 0)
+          ? await db.getTtsPara(url)
+          : 0;
       if (!mounted || loadGen != _loadGen) return;
       setState(() {
         _originalChinese = cc;
@@ -669,6 +674,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         _pendingInitialPara = null;
         if (para != null && para < _paraKeys.length) {
           _gotoParagraph(para);
+          return;
+        }
+        if ((saved == null || saved <= 0) &&
+            ttsPara > 0 &&
+            ttsPara < _paraKeys.length) {
+          _gotoParagraph(ttsPara);
           return;
         }
         if (_scroll.hasClients) {
@@ -1048,6 +1059,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     final tr = await _applyChapterTranslation(filled, storyUrl, _loadGen);
     if (tr == null || !mounted) return;
     await db.setSetting('lastUrl', filled.url);
+    await db.setSetting('lastStoryUrl', storyUrl);
     await db.touchLibrary(storyUrl, filled.url);
     // Mở chương khác qua WebView khi đang nghe cũng dừng nghe như đường
     // _load — không giữ phiên nghe chương cũ sau khi đã xem chương mới.
@@ -1135,6 +1147,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               !(_player.playing && _player.chapter?.url == cc.url));
       setState(() {
         _aiTranslating = false;
+        _lastAutoAiError = null;
         if (canSwapImmediately) {
           _content = aiShown;
           _contentRaw = aiRaw;
@@ -1155,9 +1168,22 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     } catch (e) {
       if (!mounted || loadGen != _loadGen) return;
       setState(() => _aiTranslating = false);
+      final errText = friendlyError(e);
       if (force) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Dịch AI lỗi: $errText')));
+      } else if (_lastAutoAiError != errText) {
+        _lastAutoAiError = errText;
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Dịch AI lỗi: ${friendlyError(e)}')),
+          SnackBar(
+            content: Text(
+              'Chưa dịch AI được ($errText) — tạm hiển thị bản dịch nhanh.',
+            ),
+            action: SnackBarAction(
+              label: 'Cài đặt',
+              onPressed: _openTranslateSheet,
+            ),
+          ),
         );
       }
     }
@@ -1360,6 +1386,24 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                 style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
+            ListTile(
+              leading: Icon(
+                _player.sleepAfterChapter
+                    ? Icons.check_circle_outline
+                    : Icons.menu_book_outlined,
+              ),
+              title: const Text('Hết chương này'),
+              subtitle: const Text('Đọc trọn chương hiện tại rồi tự dừng'),
+              onTap: () {
+                _player.setSleepAfterChapter();
+                Navigator.pop(context);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Sẽ tạm dừng khi hết chương hiện tại'),
+                  ),
+                );
+              },
+            ),
             for (final m in [15, 30, 60])
               ListTile(
                 leading: const Icon(Icons.timer_outlined),
@@ -1372,11 +1416,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                   );
                 },
               ),
-            if (_player.sleepAt != null)
+            if (_player.hasSleepTimer)
               ListTile(
                 leading: const Icon(Icons.timer_off),
                 title: Text(
-                  'Huỷ hẹn giờ (còn ${_player.remainingSleepMinutes} phút)',
+                  _player.sleepAfterChapter
+                      ? 'Huỷ hẹn giờ (hết chương này)'
+                      : 'Huỷ hẹn giờ (còn ${_player.remainingSleepMinutes} phút)',
                 ),
                 onTap: () {
                   _player.cancelSleepTimer();
@@ -1711,29 +1757,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     );
   }
 
-  void _openSettings() {
-    final db = ref.read(appDbProvider);
+  void _openAudioSettings() {
     var previewing = false;
-    var cacheLoaded = false;
-    var cacheCount = 0;
-    var pinnedCount = 0;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       builder: (_) => StatefulBuilder(
         builder: (ctx, setSheet) {
           final titleStyle = Theme.of(ctx).textTheme.titleMedium;
-          if (!cacheLoaded) {
-            cacheLoaded = true;
-            db.webCacheCount().then((n) {
-              cacheCount = n;
-              if (ctx.mounted) setSheet(() {});
-            });
-            db.pinnedWebCount().then((n) {
-              pinnedCount = n;
-              if (ctx.mounted) setSheet(() {});
-            });
-          }
           return ConstrainedBox(
             constraints: BoxConstraints(
               maxHeight: MediaQuery.of(ctx).size.height * 0.85,
@@ -1749,6 +1780,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Text('Cài đặt nghe & giọng đọc', style: titleStyle),
+                  const SizedBox(height: 8),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.record_voice_over_outlined),
@@ -1760,6 +1793,39 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                     ),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => _openVoicePicker(() => setSheet(() {})),
+                  ),
+                  Text(
+                    'Tốc độ đọc: ${_player.rate.toStringAsFixed(2)}x',
+                    style: titleStyle,
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      for (final r in const [0.8, 1.0, 1.2, 1.5, 1.8])
+                        ChoiceChip(
+                          label: Text('${r.toStringAsFixed(1)}x'),
+                          selected: (_player.rate - r).abs() < 0.05,
+                          showCheckmark: false,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) {
+                            setSheet(() {});
+                            _player.setRate(r);
+                          },
+                        ),
+                    ],
+                  ),
+                  Slider(
+                    value: _player.rate.clamp(0.3, 2.0),
+                    min: 0.3,
+                    max: 2.0,
+                    divisions: 17,
+                    label: '${_player.rate.toStringAsFixed(2)}x',
+                    onChanged: (v) {
+                      setSheet(() {});
+                      _player.setRate(v);
+                    },
                   ),
                   Text(
                     'Cao độ: ${_player.pitch.toStringAsFixed(1)} (trầm ↔ cao)',
@@ -1774,21 +1840,6 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                     onChanged: (v) {
                       setSheet(() {});
                       _player.setPitch(v);
-                    },
-                  ),
-                  Text(
-                    'Tốc độ đọc: ${_player.rate.toStringAsFixed(2)}',
-                    style: titleStyle,
-                  ),
-                  Slider(
-                    value: _player.rate.clamp(0.3, 2.0),
-                    min: 0.3,
-                    max: 2.0,
-                    divisions: 17,
-                    label: _player.rate.toStringAsFixed(2),
-                    onChanged: (v) {
-                      setSheet(() {});
-                      _player.setRate(v);
                     },
                   ),
                   FilledButton.tonalIcon(
@@ -1828,6 +1879,94 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                     label: const Text('Nghe thử'),
                   ),
                   const SizedBox(height: 16),
+                  Text('Hẹn giờ tắt', style: titleStyle),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('Tắt'),
+                        selected: !_player.hasSleepTimer,
+                        showCheckmark: false,
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) {
+                          _player.cancelSleepTimer();
+                          setSheet(() {});
+                        },
+                      ),
+                      ChoiceChip(
+                        label: const Text('Hết chương'),
+                        selected: _player.sleepAfterChapter,
+                        showCheckmark: false,
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) {
+                          _player.setSleepAfterChapter();
+                          setSheet(() {});
+                        },
+                      ),
+                      for (final m in const [15, 30, 60])
+                        ChoiceChip(
+                          label: Text('$m phút'),
+                          selected:
+                              !_player.sleepAfterChapter &&
+                              _player.sleepAt != null &&
+                              (_player.remainingSleepMinutes - m).abs() <= 1,
+                          showCheckmark: false,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) {
+                            _player.setSleepTimer(m);
+                            setSheet(() {});
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    secondary: const Icon(Icons.brightness_high),
+                    title: const Text('Giữ màn hình sáng khi nghe đọc'),
+                    subtitle: const Text(
+                      'Tắt để tiết kiệm pin — âm thanh vẫn chạy nền như nghe nhạc.',
+                    ),
+                    value: _player.keepScreenOn,
+                    onChanged: (v) {
+                      setSheet(() {});
+                      _player.setKeepScreenOn(v);
+                    },
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _openSettings() {
+    final db = ref.read(appDbProvider);
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          final titleStyle = Theme.of(ctx).textTheme.titleMedium;
+          return ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.85,
+            ),
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                20,
+                16,
+                20,
+                20 + MediaQuery.of(ctx).padding.bottom,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   ReaderFontPicker(
                     fontId: _fontId,
                     onSelected: (font) {
@@ -1906,66 +2045,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                     },
                   ),
                   Text(
-                    'Tải nền chương kế để đọc/nghe liền mạch. Nghỉ 5s giữa các lần tải để tránh bị chặn.',
+                    'Tải nền chương kế để đọc liền mạch. Nghỉ 5s giữa các lần tải để tránh bị chặn.',
                     style: Theme.of(ctx).textTheme.bodySmall,
                   ),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.cleaning_services_outlined),
-                    title: Text(
-                      'Dữ liệu tải sẵn: $cacheCount chương'
-                      '${pinnedCount > 0 ? ' ($pinnedCount đã ghim)' : ''}',
-                    ),
-                    subtitle: const Text(
-                      'Bản lưu chương web để đọc lại nhanh, không cần mạng. '
-                      'Giữ tối đa 500 chương mới nhất; chương đã tải trước và '
-                      'sách trong máy không bị xoá.',
-                    ),
-                    trailing: TextButton(
-                      onPressed: cacheCount - pinnedCount <= 0
-                          ? null
-                          : () async {
-                              final removable = cacheCount - pinnedCount;
-                              final ok = await showDialog<bool>(
-                                context: context,
-                                builder: (dlg) => AlertDialog(
-                                  title: const Text('Xoá dữ liệu tải sẵn?'),
-                                  content: Text(
-                                    'Xoá $removable chương web đã lưu. Chương '
-                                    'đã tải trước (ghim) và sách nhập từ file '
-                                    'không bị đụng tới.',
-                                  ),
-                                  actions: [
-                                    TextButton(
-                                      onPressed: () =>
-                                          Navigator.pop(dlg, false),
-                                      child: const Text('Huỷ'),
-                                    ),
-                                    FilledButton(
-                                      onPressed: () => Navigator.pop(dlg, true),
-                                      child: const Text('Xoá'),
-                                    ),
-                                  ],
-                                ),
-                              );
-                              if (ok != true) return;
-                              await db.clearWebCache();
-                              cacheCount = pinnedCount;
-                              if (ctx.mounted) setSheet(() {});
-                              if (mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      'Đã xoá dữ liệu tải sẵn'
-                                      '${pinnedCount > 0 ? ', giữ $pinnedCount chương đã ghim' : ''}',
-                                    ),
-                                  ),
-                                );
-                              }
-                            },
-                      child: const Text('Xoá'),
-                    ),
-                  ),
+                  const SizedBox(height: 8),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     secondary: const Icon(Icons.swap_vert),
@@ -1979,19 +2062,6 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                       setState(() => _volPage = v);
                       db.setSetting('volPageTurn', v ? '1' : '0');
                       _syncVolKeys();
-                    },
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    secondary: const Icon(Icons.brightness_high),
-                    title: const Text('Giữ màn hình sáng khi nghe đọc'),
-                    subtitle: const Text(
-                      'Tắt để tiết kiệm pin — âm thanh vẫn chạy nền như nghe nhạc.',
-                    ),
-                    value: _player.keepScreenOn,
-                    onChanged: (v) {
-                      setSheet(() {});
-                      _player.setKeepScreenOn(v);
                     },
                   ),
                 ],
@@ -2291,11 +2361,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 4,
                                 ),
-                                tooltip: _player.sleepAt != null
+                                tooltip: _player.hasSleepTimer
                                     ? 'Hẹn giờ đang chạy'
                                     : 'Tuỳ chọn',
                                 icon: Icon(
-                                  _player.sleepAt != null
+                                  _player.hasSleepTimer
                                       ? Icons.timer
                                       : Icons.more_vert,
                                 ),
@@ -2303,6 +2373,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                   if (v == 'translate') _openTranslateSheet();
                                   if (v == 'marks') _openBookmarks();
                                   if (v == 'timer') _sleepTimerMenu();
+                                  if (v == 'audio') _openAudioSettings();
                                   if (v == 'settings') _openSettings();
                                   if (v == 'switch') {
                                     unawaited(_openSourceSwitch());
@@ -2327,10 +2398,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                   PopupMenuItem(
                                     value: 'timer',
                                     child: Text(
-                                      _player.sleepAt != null
+                                      _player.hasSleepTimer
                                           ? 'Hẹn giờ tắt (đang chạy)'
                                           : 'Hẹn giờ tắt',
                                     ),
+                                  ),
+                                  const PopupMenuItem(
+                                    value: 'audio',
+                                    child: Text('Cài đặt giọng đọc'),
                                   ),
                                   const PopupMenuItem(
                                     value: 'settings',
@@ -2403,20 +2478,22 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                       MainAxisAlignment.spaceEvenly,
                                   children: [
                                     IconButton(
+                                      visualDensity: VisualDensity.compact,
                                       icon: const Icon(Icons.chevron_left),
                                       color: fg,
-                                      iconSize: 32,
+                                      iconSize: 28,
                                       onPressed: c.prevUrl == null || _loading
                                           ? null
                                           : () => _load(c.prevUrl!),
                                       tooltip: 'Chương trước',
                                     ),
                                     IconButton(
+                                      visualDensity: VisualDensity.compact,
                                       icon: const Icon(Icons.fast_rewind),
                                       color: _skipEnabled
                                           ? fg
                                           : fg.withValues(alpha: 0.35),
-                                      iconSize: 26,
+                                      iconSize: 24,
                                       onPressed: _loading
                                           ? null
                                           : () {
@@ -2439,6 +2516,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                       tooltip: 'Câu trước',
                                     ),
                                     IconButton(
+                                      visualDensity: VisualDensity.compact,
                                       icon: AnimatedSwitcher(
                                         duration: const Duration(
                                           milliseconds: 180,
@@ -2481,7 +2559,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                               ),
                                       ),
                                       color: fg,
-                                      iconSize: 40,
+                                      iconSize: 38,
                                       onPressed: _loading ? null : _togglePlay,
                                       tooltip: isPlayingThis
                                           ? (_player.synthesizing
@@ -2490,11 +2568,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                           : 'Nghe đọc',
                                     ),
                                     IconButton(
+                                      visualDensity: VisualDensity.compact,
                                       icon: const Icon(Icons.fast_forward),
                                       color: _skipEnabled
                                           ? fg
                                           : fg.withValues(alpha: 0.35),
-                                      iconSize: 26,
+                                      iconSize: 24,
                                       onPressed: _loading
                                           ? null
                                           : () {
@@ -2517,13 +2596,25 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                       tooltip: 'Câu sau',
                                     ),
                                     IconButton(
+                                      visualDensity: VisualDensity.compact,
                                       icon: const Icon(Icons.chevron_right),
                                       color: fg,
-                                      iconSize: 32,
+                                      iconSize: 28,
                                       onPressed: c.nextUrl == null || _loading
                                           ? null
                                           : () => _load(c.nextUrl!),
                                       tooltip: 'Chương sau',
+                                    ),
+                                    IconButton(
+                                      key: const ValueKey(
+                                        'reader-audio-settings',
+                                      ),
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(Icons.tune),
+                                      color: fg,
+                                      iconSize: 22,
+                                      onPressed: _openAudioSettings,
+                                      tooltip: 'Cài đặt nghe & giọng đọc',
                                     ),
                                   ],
                                 ),

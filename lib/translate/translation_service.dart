@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../core/errors.dart';
 import '../core/models.dart';
 import '../data/app_db.dart';
 import 'ai_translator.dart';
@@ -128,11 +129,11 @@ class TranslationService {
   };
 
   static String modeLabel(TranslationMode m) => switch (m) {
-    TranslationMode.off => 'Tắt (Gốc)',
-    TranslationMode.convert => 'Convert Offline',
-    TranslationMode.localAi => 'AI Offline',
-    TranslationMode.ai => 'AI Cloud',
-    TranslationMode.hybrid => 'Hybrid (Mượt + Nhanh)',
+    TranslationMode.off => 'Tắt (Giữ nguyên)',
+    TranslationMode.convert => 'Dịch nhanh (Từ điển)',
+    TranslationMode.localAi => 'AI trên máy',
+    TranslationMode.ai => 'AI trực tuyến',
+    TranslationMode.hybrid => 'Tự động (Nhanh + Mượt)',
   };
 
   static AiProvider parseProvider(String? raw) => switch (raw) {
@@ -578,30 +579,36 @@ class TranslationService {
     );
   }
 
-  /// Dịch đón đầu trong nền khi prefetch hoặc tải truyện. Bỏ qua nhẹ nếu lỗi.
-  Future<void> prefetchAiIfNeeded(
+  /// Dịch đón đầu trong nền khi prefetch hoặc tải truyện. Trả về `null` nếu
+  /// ổn hoặc không cần dịch; trả về thông báo lỗi thân thiện nếu AI thất bại.
+  Future<String?> prefetchAiIfNeeded(
     ChapterContent raw, {
     required String storyUrl,
+    bool ignoreAheadLimit = false,
   }) async {
     try {
       final resolved = await resolveMode(raw, storyUrl: storyUrl);
-      if (resolved.settings.translateAheadCount <= 0) return;
+      if (!ignoreAheadLimit && resolved.settings.translateAheadCount <= 0) {
+        return null;
+      }
       final target = await resolvePreferredTarget(
         resolved.mode,
         resolved.settings,
       );
-      if (target == null) return;
+      if (target == null) return null;
       final cached = await db.getCachedTranslation(
         raw.url,
         engine: target.engine,
       );
       if (cached != null &&
           (target.engine != 'local_mt' || cached.model == target.model)) {
-        return;
+        return null;
       }
       await translateWithPreferredAi(raw, storyUrl: storyUrl);
+      return null;
     } catch (e) {
       debugPrint('Prefetch dịch AI bỏ qua ${raw.url}: $e');
+      return friendlyError(e);
     }
   }
 

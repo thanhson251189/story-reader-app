@@ -9,6 +9,7 @@ import '../core/cover_image.dart';
 import '../core/errors.dart';
 import '../core/models.dart';
 import '../core/providers.dart';
+import '../data/app_db.dart';
 import '../fetcher/story_downloader.dart';
 import '../fetcher/web_fetcher.dart';
 import '../home/open_actions.dart';
@@ -79,6 +80,33 @@ class LibraryScreen extends ConsumerStatefulWidget {
     return 'Chương vừa đọc';
   }
 
+  /// Tìm dòng thư viện ứng với chương đang đọc dở (cho thẻ Đọc tiếp).
+  static Map<String, dynamic>? findContinueStory(
+    String lastUrl,
+    List<Map<String, dynamic>> library,
+  ) {
+    if (lastUrl.startsWith('book:')) {
+      final story = BookUrl.storyOf(lastUrl);
+      for (final e in library) {
+        if (e['story_url'] == story) return e;
+      }
+      return null;
+    }
+    for (final e in library) {
+      final last = e['last_chapter_url'] as String?;
+      final story = e['story_url'] as String?;
+      if (sameChapterUrl(last, lastUrl) || sameChapterUrl(story, lastUrl)) {
+        return e;
+      }
+    }
+    final guessed = storyUrlFromChapter(lastUrl);
+    for (final e in library) {
+      final story = e['story_url'] as String?;
+      if (story != null && sameChapterUrl(story, guessed)) return e;
+    }
+    return null;
+  }
+
   /// Tên miền nguồn của truyện, để hai bản cùng tên ở hai trang không lẫn.
   /// Adapter đã cài (nếu có) là nguồn tin cậy — đúng cả khi link có subdomain.
   static String sourceLabel(String storyUrl, {String? adapterDomain}) {
@@ -112,11 +140,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   // Thẻ "Đọc tiếp" ở đầu thư viện (thay tab Đọc cũ).
   String? _lastUrl;
   String? _lastTitle;
+  String? _lastStoryUrl;
   // storyUrl → số chương trong mục lục đã lưu, để hiện "Chương x/y".
   Map<String, int> _tocCounts = {};
+  Map<String, String> _statuses = {};
   // Sắp xếp: 'recent' (mới đọc — mặc định theo DB), 'newest' (có chương mới
   // lên đầu), 'title' (tên A–Z, không dấu). Tìm kiếm lọc theo tên.
   String _sort = 'recent';
+  String _filter = 'all';
   String _query = '';
   bool _hideAdult = false;
   bool _installingDefaults = false;
@@ -126,10 +157,33 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   late final AdapterRepository _adapterRepo;
   final TextEditingController _searchCtrl = TextEditingController();
 
-  /// Danh sách hiện trên màn: lọc theo [_query] rồi sắp xếp theo [_sort].
+  String _statusOf(Map<String, dynamic> item) {
+    final url = item['story_url'] as String? ?? '';
+    return _statuses[normalizeChapterUrl(url)] ?? AppDb.statusReading;
+  }
+
+  /// Danh sách hiện trên màn: lọc theo [_filter], [_query] rồi sắp xếp theo [_sort].
   /// DB đã sort updated_at DESC nên 'recent' giữ nguyên thứ tự.
   List<Map<String, dynamic>> _display() {
     var items = _library;
+    switch (_filter) {
+      case 'reading':
+        items = items
+            .where((i) => _statusOf(i) == AppDb.statusReading)
+            .toList();
+      case 'new':
+        items = items
+            .where(
+              (i) =>
+                  _statusOf(i) == AppDb.statusReading &&
+                  LibraryScreen.hasNew(i),
+            )
+            .toList();
+      case 'done':
+        items = items
+            .where((i) => _statusOf(i) != AppDb.statusReading)
+            .toList();
+    }
     if (_query.trim().isNotEmpty) {
       items = items
           .where((i) => LibraryScreen.matchesQuery(i, _query))
@@ -159,6 +213,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   Future<void> _setSort(String v) async {
     setState(() => _sort = v);
     await ref.read(appDbProvider).setSetting('librarySort', v);
+  }
+
+  Future<void> _setFilter(String v) async {
+    setState(() => _filter = v);
+    await ref.read(appDbProvider).setSetting('libraryFilter', v);
   }
 
   @override
@@ -262,17 +321,23 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       debugPrint('Đếm chương thư viện lỗi: $e');
     }
     final sort = await db.getSetting('librarySort') ?? 'recent';
+    final filter = await db.getSetting('libraryFilter') ?? 'all';
     final lastUrl = await db.getSetting('lastUrl');
     final lastTitle = await db.getSetting('lastTitle');
+    final lastStoryUrl = await db.getSetting('lastStoryUrl');
+    final statuses = await db.getStoryStatuses();
     final hideAdult = await SourceRegistry.hideAdultEnabled(db);
     final adultDomains = await SourceRegistry.adultDomains(db);
     if (mounted) {
       setState(() {
         _library = lib;
         _tocCounts = counts;
+        _statuses = statuses;
         _sort = sort;
+        _filter = filter;
         _lastUrl = lastUrl;
         _lastTitle = lastTitle;
+        _lastStoryUrl = lastStoryUrl;
         _hideAdult = hideAdult;
         _adultDomains = adultDomains;
         _loaded = true;
@@ -330,12 +395,23 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       );
       return;
     }
-    final items = _library
+    final webItems = _library
         .where((i) => !(i['story_url'] as String).startsWith('book:'))
+        .toList();
+    if (webItems.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Thư viện chỉ có sách trong máy')),
+      );
+      return;
+    }
+    final items = webItems
+        .where((i) => _statusOf(i) == AppDb.statusReading)
         .toList();
     if (items.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Thư viện chỉ có sách trong máy')),
+        const SnackBar(
+          content: Text('Không có truyện đang theo dõi để kiểm tra'),
+        ),
       );
       return;
     }
@@ -395,6 +471,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         fetcher: ref.read(webFetcherProvider),
         repo: ref.read(adapterRepoProvider),
         items: [item],
+        skipInactive: false,
       );
       await _load();
       if (!mounted) return;
@@ -481,52 +558,74 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   /// Chạm giữ thẻ: menu thao tác — xóa không còn là chạm giữ trực tiếp nên
   /// không xóa nhầm.
   Future<void> _showItemMenu(Map<String, dynamic> item) async {
-    final isBook = (item['story_url'] as String? ?? '').startsWith('book:');
+    final storyUrl = item['story_url'] as String? ?? '';
+    final isBook = storyUrl.startsWith('book:');
+    final status = _statusOf(item);
     final action = await showModalBottomSheet<String>(
       context: context,
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.menu_book),
-              title: const Text('Đọc tiếp'),
-              onTap: () => Navigator.pop(ctx, 'open'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.list),
-              title: const Text('Mục lục'),
-              onTap: () => Navigator.pop(ctx, 'toc'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.headphones),
-              title: const Text('Nghe từ chương đang đọc'),
-              onTap: () => Navigator.pop(ctx, 'listen'),
-            ),
-            if (!isBook)
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
               ListTile(
-                leading: const Icon(Icons.download_outlined),
-                title: const Text('Tải cả truyện'),
-                onTap: () => Navigator.pop(ctx, 'download'),
+                leading: const Icon(Icons.menu_book),
+                title: const Text('Đọc tiếp'),
+                onTap: () => Navigator.pop(ctx, 'open'),
               ),
-            if (!isBook)
               ListTile(
-                leading: const Icon(Icons.delete_sweep_outlined),
-                title: const Text('Xoá chương đã tải'),
-                onTap: () => Navigator.pop(ctx, 'clearCache'),
+                leading: const Icon(Icons.list),
+                title: const Text('Mục lục'),
+                onTap: () => Navigator.pop(ctx, 'toc'),
               ),
-            if (!isBook)
               ListTile(
-                leading: const Icon(Icons.new_releases_outlined),
-                title: const Text('Kiểm tra chương mới'),
-                onTap: () => Navigator.pop(ctx, 'check'),
+                leading: const Icon(Icons.headphones),
+                title: const Text('Nghe từ chương đang đọc'),
+                onTap: () => Navigator.pop(ctx, 'listen'),
               ),
-            ListTile(
-              leading: const Icon(Icons.delete_outline),
-              title: const Text('Xóa khỏi thư viện'),
-              onTap: () => Navigator.pop(ctx, 'delete'),
-            ),
-          ],
+              if (!isBook)
+                ListTile(
+                  leading: const Icon(Icons.download_outlined),
+                  title: const Text('Tải cả truyện'),
+                  onTap: () => Navigator.pop(ctx, 'download'),
+                ),
+              if (!isBook)
+                ListTile(
+                  leading: const Icon(Icons.delete_sweep_outlined),
+                  title: const Text('Xoá chương đã tải'),
+                  onTap: () => Navigator.pop(ctx, 'clearCache'),
+                ),
+              if (!isBook)
+                ListTile(
+                  leading: const Icon(Icons.new_releases_outlined),
+                  title: const Text('Kiểm tra chương mới'),
+                  onTap: () => Navigator.pop(ctx, 'check'),
+                ),
+              if (status == AppDb.statusReading) ...[
+                ListTile(
+                  leading: const Icon(Icons.check_circle_outline),
+                  title: const Text('Đánh dấu đã đọc xong'),
+                  onTap: () => Navigator.pop(ctx, 'markCompleted'),
+                ),
+                if (!isBook)
+                  ListTile(
+                    leading: const Icon(Icons.pause_circle_outline),
+                    title: const Text('Tạm ngừng theo dõi'),
+                    onTap: () => Navigator.pop(ctx, 'markPaused'),
+                  ),
+              ] else
+                ListTile(
+                  leading: const Icon(Icons.play_circle_outline),
+                  title: const Text('Chuyển lại Đang đọc'),
+                  onTap: () => Navigator.pop(ctx, 'markReading'),
+                ),
+              ListTile(
+                leading: const Icon(Icons.delete_outline),
+                title: const Text('Xóa khỏi thư viện'),
+                onTap: () => Navigator.pop(ctx, 'delete'),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -554,9 +653,20 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         unawaited(_clearCached(item));
       case 'check':
         unawaited(_checkOne(item));
+      case 'markCompleted':
+        await _updateStoryStatus(storyUrl, AppDb.statusCompleted);
+      case 'markPaused':
+        await _updateStoryStatus(storyUrl, AppDb.statusPaused);
+      case 'markReading':
+        await _updateStoryStatus(storyUrl, AppDb.statusReading);
       case 'delete':
         _remove(item);
     }
+  }
+
+  Future<void> _updateStoryStatus(String storyUrl, String status) async {
+    await ref.read(appDbProvider).setStoryStatus(storyUrl, status);
+    await _load();
   }
 
   /// Nghe ngay từ thẻ thư viện, không phải mở màn đọc: mini-player hiện lên
@@ -571,6 +681,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final chapterUrl = last.isNotEmpty
         ? last
         : (isBook ? '$storyUrl:0' : storyUrl);
+    final savedPara = await ref.read(appDbProvider).getTtsPara(chapterUrl);
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
@@ -584,6 +696,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           chapterUrl,
           storyUrl: storyUrl,
           storyTitle: item['title'] as String?,
+          paraIndex: savedPara,
         );
     if (!mounted || ok) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -958,11 +1071,37 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                           ),
                         ),
                       ),
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                        child: Row(
+                          children: [
+                            for (final f in const [
+                              ('all', 'Tất cả'),
+                              ('reading', 'Đang đọc'),
+                              ('new', 'Có chương mới'),
+                              ('done', 'Đã xong'),
+                            ])
+                              Padding(
+                                padding: const EdgeInsets.only(right: 6),
+                                child: ChoiceChip(
+                                  label: Text(f.$2),
+                                  selected: _filter == f.$1,
+                                  showCheckmark: false,
+                                  visualDensity: VisualDensity.compact,
+                                  onSelected: (_) => _setFilter(f.$1),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
                       Expanded(
-                        child: items.isEmpty && _query.trim().isNotEmpty
+                        child: items.isEmpty
                             ? Center(
                                 child: Text(
-                                  'Không có truyện khớp "${_query.trim()}"',
+                                  _query.trim().isNotEmpty
+                                      ? 'Không có truyện khớp "${_query.trim()}"'
+                                      : 'Không có truyện trong mục này',
                                 ),
                               )
                             : ListView(
@@ -1007,6 +1146,15 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   /// Thẻ "Đọc tiếp" ở đầu thư viện — trước đây là tab Đọc riêng.
   Widget _continueCard() {
     final url = _lastUrl!;
+    final row = LibraryScreen.findContinueStory(url, _library);
+    final resolvedStoryUrl =
+        (row?['story_url'] as String?) ??
+        (_lastStoryUrl?.isNotEmpty == true ? _lastStoryUrl : null) ??
+        (url.startsWith('book:') ? BookUrl.storyOf(url) : null);
+    final rowTitle = (row?['title'] as String?)?.trim();
+    final resolvedTitle = (rowTitle != null && rowTitle.isNotEmpty)
+        ? rowTitle
+        : (_lastTitle?.trim().isNotEmpty == true ? _lastTitle!.trim() : null);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
       child: Card(
@@ -1022,9 +1170,15 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             overflow: TextOverflow.ellipsis,
           ),
           trailing: const Icon(Icons.arrow_forward),
-          onTap: () => openWebLink(context, url).then((_) {
-            if (mounted) _load();
-          }),
+          onTap: () =>
+              openWebLink(
+                context,
+                url,
+                storyUrl: resolvedStoryUrl,
+                storyTitle: resolvedTitle,
+              ).then((_) {
+                if (mounted) _load();
+              }),
         ),
       ),
     );
@@ -1145,6 +1299,18 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                         overflow: TextOverflow.ellipsis,
                         style: small?.copyWith(
                           color: Theme.of(context).colorScheme.outline,
+                        ),
+                      ),
+                    if (_statusOf(item) != AppDb.statusReading)
+                      Text(
+                        _statusOf(item) == AppDb.statusCompleted
+                            ? 'Đã đọc xong'
+                            : 'Tạm ngừng theo dõi',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: small?.copyWith(
+                          color: Theme.of(context).colorScheme.secondary,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                     // Chưa lưu được mục lục (không có tổng) thì dòng này là
