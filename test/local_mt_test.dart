@@ -273,6 +273,39 @@ void main() {
     });
 
     test(
+      'chuẩn hoá dấu câu fullwidth Trung sang halfwidth ASCII trước khi BPE',
+      () {
+        final tok = BpeTokenizer.fromHuggingFaceJson(
+          jsonEncode({
+            'model': {
+              'type': 'BPE',
+              'vocab': {
+                '<pad>': 0,
+                '<s>': 1,
+                '</s>': 2,
+                '<unk>': 3,
+                '\u2581': 4,
+                '修': 5,
+                '仙': 6,
+                '\u2581修仙': 7,
+                ',': 8,
+                '!': 9,
+                '.': 10,
+              },
+              'merges': [
+                ['\u2581', '修'],
+                ['\u2581修', '仙'],
+              ],
+            },
+          }),
+        );
+
+        // `，` (U+FF0C) -> `,`, `！` (U+FF01) -> `!`, `…` (U+2026) -> `...`
+        expect(tok.encode('修仙，！…'), [7, 8, 9, 10, 10, 10, 2]);
+      },
+    );
+
+    test(
       'fromSentencePieceBytes giải mã protobuf BPE & encode/decode khớp',
       () {
         final spmBytes = _buildMinimalSpmProto([

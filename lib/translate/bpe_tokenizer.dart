@@ -167,10 +167,7 @@ class BpeTokenizer {
 
   /// Mã hoá văn bản sang chuỗi token IDs BPE (có gắn `</s>` ở cuối nếu [appendEos]).
   List<int> encode(String text, {bool appendEos = true, int maxTokens = 480}) {
-    final normalized = text
-        .replaceAll('\u3000', ' ')
-        .replaceAll(_multiSpaceRe, ' ')
-        .trim();
+    final normalized = _normalizeSentencePieceInput(text);
     if (normalized.isEmpty) return const [];
 
     final spaced = '\u2581${normalized.replaceAll(' ', '\u2581')}';
@@ -260,6 +257,31 @@ class BpeTokenizer {
       text = text.substring(1);
     }
     return text;
+  }
+
+  /// Chuẩn hoá NFKC cho dải fullwidth ASCII (`U+FF01..U+FF5E`, trừ `～` `U+FF5E`)
+  /// và dấu ba chấm `…` khớp bảng Precompiled của SentencePiece/MarianMT, tránh rơi vào
+  /// byte-fallback `<0xNN>` làm sai lệch bản dịch.
+  static String _normalizeSentencePieceInput(String text) {
+    final sb = StringBuffer();
+    for (final r in text.runes) {
+      if ((r >= 0x0001 && r <= 0x0008) ||
+          r == 0x000B ||
+          (r >= 0x000E && r <= 0x001F) ||
+          r == 0x007F) {
+        continue;
+      }
+      if (r == 0x3000 || r == 0x00A0 || r == 0xFEFF) {
+        sb.write(' ');
+      } else if (r == 0x2026) {
+        sb.write('...');
+      } else if (r >= 0xFF01 && r <= 0xFF5D) {
+        sb.writeCharCode(r - 0xFEE0);
+      } else {
+        sb.writeCharCode(r);
+      }
+    }
+    return sb.toString().replaceAll(_multiSpaceRe, ' ').trim();
   }
 
   static List<({int fieldNumber, int wireType, int varint, Uint8List? bytes})>

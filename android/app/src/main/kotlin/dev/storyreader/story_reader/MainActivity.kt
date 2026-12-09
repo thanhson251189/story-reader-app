@@ -86,7 +86,8 @@ class MainActivity : AudioServiceActivity() {
                             block = { onnxMtEngine.loadModel(args) },
                             onResult = { ok -> runOnUiThread { result.success(ok) } },
                             onError = { e ->
-                                runOnUiThread { result.error("ONNX_LOAD_ERROR", e.message, null) }
+                                val msg = e.message?.takeIf { it.isNotBlank() } ?: e.toString()
+                                runOnUiThread { result.error("ONNX_LOAD_ERROR", msg, null) }
                             },
                         )
                     }
@@ -105,7 +106,8 @@ class MainActivity : AudioServiceActivity() {
                             block = { onnxMtEngine.translateBatch(seqs, maxNewTokens) },
                             onResult = { out -> runOnUiThread { result.success(out) } },
                             onError = { e ->
-                                runOnUiThread { result.error("ONNX_RUN_ERROR", e.message, null) }
+                                val msg = e.message?.takeIf { it.isNotBlank() } ?: e.toString()
+                                runOnUiThread { result.error("ONNX_RUN_ERROR", msg, null) }
                             },
                         )
                     }
@@ -118,7 +120,8 @@ class MainActivity : AudioServiceActivity() {
                         },
                         onResult = { ok -> runOnUiThread { result.success(ok) } },
                         onError = { e ->
-                            runOnUiThread { result.error("ONNX_UNLOAD_ERROR", e.message, null) }
+                            val msg = e.message?.takeIf { it.isNotBlank() } ?: e.toString()
+                            runOnUiThread { result.error("ONNX_UNLOAD_ERROR", msg, null) }
                         },
                     )
                 }

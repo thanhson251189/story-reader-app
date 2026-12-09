@@ -90,6 +90,9 @@ class OnnxMtEngine {
         try {
             opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             opts.setIntraOpNumThreads(threads)
+            opts.setInterOpNumThreads(1)
+            // Tắt CPU arena để bộ nhớ native trả lại ngay sau mỗi phiên dịch, tránh phình RAM trên máy 3–4GB.
+            opts.setCPUArenaAllocator(false)
             encoderSession = env.createSession(encPath.absolutePath, opts)
             decoderSession = env.createSession(decPath.absolutePath, opts)
             decoderPastSession = pastPath?.let { env.createSession(it.absolutePath, opts) }
@@ -178,6 +181,7 @@ class OnnxMtEngine {
                     "attention_mask" -> encInputs[name] = maskTensor
                 }
             }
+            verifyRequiredInputs(encSess, encInputs)
             val encResult = encSess.run(encInputs)
             encHidden = encResult.get(0) as OnnxTensor
             // Đóng mọi output phụ của encoder (nếu có) ngoại trừ hidden states.
@@ -233,11 +237,12 @@ class OnnxMtEngine {
             val inputs = LinkedHashMap<String, OnnxTensor>()
             for (name in decSess.inputNames) {
                 when (name) {
-                    "input_ids" -> inputs[name] = stepIds
+                    "input_ids", "decoder_input_ids" -> inputs[name] = stepIds
                     "encoder_hidden_states" -> inputs[name] = encHidden
                     "encoder_attention_mask" -> inputs[name] = maskTensor
                 }
             }
+            verifyRequiredInputs(decSess, inputs)
             val result = decSess.run(inputs)
             val logitsTensor = result.get(0) as OnnxTensor
             nextToken = try {
@@ -266,12 +271,13 @@ class OnnxMtEngine {
                 val inputs = LinkedHashMap<String, OnnxTensor>()
                 for (name in decPastSess.inputNames) {
                     when (name) {
-                        "input_ids" -> inputs[name] = stepIds
+                        "input_ids", "decoder_input_ids" -> inputs[name] = stepIds
                         "encoder_hidden_states" -> inputs[name] = encHidden
                         "encoder_attention_mask" -> inputs[name] = maskTensor
                         else -> cache[name]?.let { inputs[name] = it }
                     }
                 }
+                verifyRequiredInputs(decPastSess, inputs)
                 val result = decPastSess.run(inputs)
                 val logitsTensor = result.get(0) as OnnxTensor
                 nextToken = try {
@@ -321,7 +327,7 @@ class OnnxMtEngine {
             val inputs = LinkedHashMap<String, OnnxTensor>()
             for (name in decInNames) {
                 when {
-                    name == "input_ids" -> inputs[name] = stepIds
+                    name == "input_ids" || name == "decoder_input_ids" -> inputs[name] = stepIds
                     name == "encoder_hidden_states" -> inputs[name] = encHidden
                     name == "encoder_attention_mask" -> inputs[name] = maskTensor
                     name == "use_cache_branch" -> inputs[name] = useCacheFalse
@@ -336,6 +342,7 @@ class OnnxMtEngine {
                     }
                 }
             }
+            verifyRequiredInputs(decSess, inputs)
             val result = decSess.run(inputs)
             val logitsTensor = result.get(0) as OnnxTensor
             nextToken = try {
@@ -372,7 +379,7 @@ class OnnxMtEngine {
                     val inputs = LinkedHashMap<String, OnnxTensor>()
                     for (name in decInNames) {
                         when {
-                            name == "input_ids" -> inputs[name] = stepIds
+                            name == "input_ids" || name == "decoder_input_ids" -> inputs[name] = stepIds
                             name == "encoder_hidden_states" -> inputs[name] = encHidden
                             name == "encoder_attention_mask" -> inputs[name] = maskTensor
                             name == "use_cache_branch" -> inputs[name] = useCacheTrue
@@ -380,6 +387,7 @@ class OnnxMtEngine {
                             decoderCache.containsKey(name) -> inputs[name] = decoderCache[name]!!
                         }
                     }
+                    verifyRequiredInputs(decSess, inputs)
                     val result = decSess.run(inputs)
                     val logitsTensor = result.get(0) as OnnxTensor
                     nextToken = try {
@@ -415,6 +423,14 @@ class OnnxMtEngine {
             runCatching { useCacheTrue.close() }
         }
         return generated
+    }
+
+    private fun verifyRequiredInputs(session: OrtSession, provided: Map<String, OnnxTensor>) {
+        if (provided.size == session.inputNames.size) return
+        val missing = session.inputNames.filterNot { provided.containsKey(it) }
+        if (missing.isNotEmpty()) {
+            throw IllegalStateException("Đồ thị ONNX thiếu input bắt buộc: $missing")
+        }
     }
 
     private fun longTensor1x1(value: Long): OnnxTensor =
