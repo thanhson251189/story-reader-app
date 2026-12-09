@@ -590,7 +590,23 @@ void main() {
       messenger.setMockMethodCallHandler(const MethodChannel('flutter_tts'), (
         call,
       ) async {
-        if (call.method == 'synthesizeToFile') return synthGate.future;
+        if (call.method == 'synthesizeToFile') {
+          final res = await synthGate.future;
+          if (res == 1) {
+            Future<void>.microtask(() {
+              for (final m in ['synth.onStart', 'synth.onComplete']) {
+                messenger.handlePlatformMessage(
+                  'flutter_tts',
+                  const StandardMethodCodec().encodeMethodCall(
+                    MethodCall(m, true),
+                  ),
+                  (_) {},
+                );
+              }
+            });
+          }
+          return res;
+        }
         return 1;
       });
       messenger.setMockMethodCallHandler(

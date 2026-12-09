@@ -193,26 +193,56 @@ void main() {
   late FakeJustAudio ja;
   late FakeAppDb db;
   late List<String> synthTexts;
+  late List<String> ttsCalls;
+  late Map<String, String>? defaultVoice;
+  late String defaultEngine;
+  Future<dynamic> Function(MethodCall call)? customTtsHandler;
   // Giá trị trả về của synthesizeToFile: 1 = thành công, 0 = engine lỗi.
   int synthResult = 1;
   late TtsPlayer player;
+
+  void emitTts(String method, dynamic args) {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.handlePlatformMessage(
+      'flutter_tts',
+      const StandardMethodCodec().encodeMethodCall(MethodCall(method, args)),
+      (_) {},
+    );
+  }
 
   setUp(() {
     ja = FakeJustAudio();
     JustAudioPlatform.instance = ja;
     WakelockPlusPlatformInterface.instance = FakeWakelock();
     synthTexts = [];
+    ttsCalls = [];
+    defaultVoice = {'name': 'vi-vn-x-gft-network', 'locale': 'vi-VN'};
+    defaultEngine = 'com.google.android.tts';
+    customTtsHandler = null;
     synthResult = 1;
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(const MethodChannel('flutter_tts'), (
       call,
     ) async {
+      ttsCalls.add(call.method);
+      if (customTtsHandler != null) {
+        return customTtsHandler!(call);
+      }
       if (call.method == 'synthesizeToFile') {
         synthTexts.add((call.arguments as Map)['text'] as String);
+        if (synthResult == 1) {
+          Future<void>.microtask(() {
+            emitTts('synth.onStart', true);
+            emitTts('synth.onComplete', true);
+          });
+        }
         return synthResult;
       }
       if (call.method == 'getVoices') return <Map<String, String>>[];
+      if (call.method == 'getDefaultVoice') return defaultVoice;
+      if (call.method == 'getDefaultEngine') return defaultEngine;
       return 1;
     });
     messenger.setMockMethodCallHandler(
@@ -784,4 +814,140 @@ void main() {
     expect(player.chapter?.paragraphs, ['AB gặp AB']);
     expect(player.rawChapter?.paragraphs, ['A gặp A']);
   });
+
+  test(
+    'mất kết nối TTS sau pause thì tự kết nối lại và phát tiếp khi resume',
+    () async {
+      customTtsHandler = (call) async {
+        if (call.method == 'synthesizeToFile') {
+          synthTexts.add((call.arguments as Map)['text'] as String);
+          Future<void>.microtask(() {
+            emitTts('synth.onStart', true);
+            emitTts('synth.onComplete', true);
+          });
+          return 1;
+        }
+        if (call.method == 'getVoices') return <Map<String, String>>[];
+        if (call.method == 'getDefaultVoice') return defaultVoice;
+        if (call.method == 'getDefaultEngine') return defaultEngine;
+        if (call.method == 'setEngine') {
+          defaultVoice = {'name': 'vi-vn-x-gft-network', 'locale': 'vi-VN'};
+          return 1;
+        }
+        return 1;
+      };
+
+      await player.init();
+      await player.start(chapter());
+      await waitUntil(() => ja.playCount() >= 1);
+
+      await player.pause();
+      // Giả lập Android ngắt binding của TextToSpeech khi app ở nền lâu.
+      defaultVoice = <String, String>{};
+      ttsCalls.clear();
+      final playBefore = ja.playCount();
+
+      await player.resume();
+      await waitUntil(() => ja.playCount() > playBefore, maxMs: 4000);
+      expect(ttsCalls, containsAll(['setEngine', 'setLanguage', 'setPitch']));
+      expect(player.playing, isTrue);
+    },
+  );
+
+  test(
+    'dừng hoặc phát lại khi prefetch đang treo không làm kẹt lần phát sau',
+    () async {
+      var callNo = 0;
+      customTtsHandler = (call) async {
+        if (call.method == 'synthesizeToFile') {
+          callNo++;
+          synthTexts.add((call.arguments as Map)['text'] as String);
+          // Lần 2 (prefetch) im lặng vĩnh viễn như bug flutter_tts cũ.
+          if (callNo != 2) {
+            Future<void>.microtask(() {
+              emitTts('synth.onStart', true);
+              emitTts('synth.onComplete', true);
+            });
+          }
+          return 1;
+        }
+        if (call.method == 'getVoices') return <Map<String, String>>[];
+        return 1;
+      };
+
+      await player.start(chapter());
+      await waitUntil(() => ja.playCount() >= 1 && synthTexts.length >= 2);
+
+      await player.pause();
+      final playBefore = ja.playCount();
+      await player.resume();
+      await waitUntil(() => ja.playCount() > playBefore, maxMs: 4000);
+      expect(player.playing, isTrue);
+    },
+  );
+
+  test(
+    'synth.onError từ engine không làm treo hàng đợi và vẫn thử lại thành công',
+    () async {
+      var callNo = 0;
+      customTtsHandler = (call) async {
+        if (call.method == 'synthesizeToFile') {
+          callNo++;
+          synthTexts.add((call.arguments as Map)['text'] as String);
+          Future<void>.microtask(() {
+            if (callNo == 1) {
+              emitTts('synth.onError', 'Error from TextToSpeech (synth) - -1');
+            } else {
+              emitTts('synth.onStart', true);
+              emitTts('synth.onComplete', true);
+            }
+          });
+          return 1;
+        }
+        if (call.method == 'getVoices') return <Map<String, String>>[];
+        if (call.method == 'getDefaultEngine') return defaultEngine;
+        return 1;
+      };
+
+      await player.start(chapter());
+      await waitUntil(() => ja.playCount() >= 1, maxMs: 4000);
+      expect(callNo, greaterThanOrEqualTo(2));
+      expect(player.playing, isTrue);
+    },
+  );
+
+  test(
+    'TTS im lặng quá thời gian chờ thì tự kết nối lại và phát tiếp',
+    () async {
+      final prevTimeout = TtsPlayer.synthTimeout;
+      TtsPlayer.synthTimeout = const Duration(milliseconds: 60);
+      addTearDown(() => TtsPlayer.synthTimeout = prevTimeout);
+
+      var reconnected = false;
+      customTtsHandler = (call) async {
+        if (call.method == 'synthesizeToFile') {
+          synthTexts.add((call.arguments as Map)['text'] as String);
+          if (reconnected) {
+            Future<void>.microtask(() {
+              emitTts('synth.onStart', true);
+              emitTts('synth.onComplete', true);
+            });
+          }
+          return 1;
+        }
+        if (call.method == 'getVoices') return <Map<String, String>>[];
+        if (call.method == 'getDefaultEngine') return defaultEngine;
+        if (call.method == 'setEngine') {
+          reconnected = true;
+          return 1;
+        }
+        return 1;
+      };
+
+      await player.start(chapter());
+      await waitUntil(() => ja.playCount() >= 1, maxMs: 4000);
+      expect(ttsCalls, contains('setEngine'));
+      expect(player.playing, isTrue);
+    },
+  );
 }

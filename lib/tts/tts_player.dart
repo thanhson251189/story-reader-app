@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:just_audio/just_audio.dart';
@@ -71,9 +72,17 @@ class TtsPlayer extends ChangeNotifier {
   // rồi bấm dừng vẫn được nạp chương kế ở trạng thái dừng.
   int _navGen = 0;
   String? _loadingUrl;
+  @visibleForTesting
+  static Duration synthTimeout = const Duration(seconds: 12);
+
   Completer<void>? _resumeWait;
   Completer<void>? _chunkDone;
   Completer<void>? _synthIdle;
+  Completer<bool>? _activeSynth;
+  String? _activeSynthPath;
+  bool _synthStarted = false;
+  bool _hasDefaultVoice = false;
+  bool _ttsReconnecting = false;
   // Bấm Play trên thông báo khi TTS đang tải chương kế: không phát ngay (sẽ
   // nhầm chương cũ vài giây) mà nhớ ý định, chương mới tải xong phát luôn.
   bool _playAfterLoad = false;
@@ -90,6 +99,31 @@ class TtsPlayer extends ChangeNotifier {
       if (s == ProcessingState.completed) {
         _chunkDone?.complete();
         _chunkDone = null;
+      }
+    });
+    _tts.setStartHandler(() {
+      _synthStarted = true;
+    });
+    _tts.setCompletionHandler(() {
+      final c = _activeSynth;
+      final path = _activeSynthPath;
+      if (c != null &&
+          !c.isCompleted &&
+          (_synthStarted || (path != null && _wavFileReady(path)))) {
+        c.complete(true);
+      }
+    });
+    _tts.setErrorHandler((dynamic msg) {
+      debugPrint('TTS engine error: $msg');
+      final c = _activeSynth;
+      if (c != null && !c.isCompleted) {
+        c.complete(false);
+      }
+    });
+    _tts.setCancelHandler(() {
+      final c = _activeSynth;
+      if (_synthStarted && c != null && !c.isCompleted) {
+        c.complete(false);
       }
     });
   }
@@ -117,11 +151,15 @@ class TtsPlayer extends ChangeNotifier {
 
   Future<void> init() async {
     final langResult = await _tts.setLanguage('vi-VN');
-    await _tts.awaitSynthCompletion(true);
+    // Dùng callback (false) thay vì true: flutter_tts với awaitSynthCompletion(true)
+    // không hoàn thành Future khi mất kết nối nền, onError hoặc bị stop(), gây
+    // kẹt khoá _synthIdle vĩnh viễn.
+    await _tts.awaitSynthCompletion(false);
     await _tts.setVolume(1.0);
     await reloadSettings();
     await reloadVoices();
     await _restoreVoice();
+    await _probeDefaultVoice();
     if (langResult != 1 && viVoices.isEmpty) {
       voiceWarning = 'Máy chưa có giọng tiếng Việt. Vào Cài đặt > Ngôn ngữ & nhập liệu > Chuyển văn bản thành giọng nói để tải giọng Google tiếng Việt.';
     }
@@ -226,7 +264,10 @@ class TtsPlayer extends ChangeNotifier {
     if (playing) await pause();
     const sample =
         'Xin chào! Đây là giọng đọc thử. Chúc bạn nghe truyện vui vẻ.';
-    final file = await _synth(sample, fileName: 'tts_preview.wav');
+    var file = await _synth(sample, fileName: 'tts_preview.wav');
+    if (file == null && await _reconnectTts()) {
+      file = await _synth(sample, fileName: 'tts_preview.wav');
+    }
     if (file == null) return null;
     try {
       await _preview.stop();
@@ -299,6 +340,7 @@ class TtsPlayer extends ChangeNotifier {
     _signalResume();
     _chunkDone?.complete();
     _chunkDone = null;
+    _cancelSynth();
     await _audio.stop();
     await _preview.stop();
     await _tts.stop();
@@ -465,6 +507,15 @@ class TtsPlayer extends ChangeNotifier {
       }
       await _waitResume(gen);
       if (gen != _gen) return;
+      final focused = await _activateAudioSession();
+      if (gen != _gen) return;
+      if (!focused) {
+        lastError = 'Không phát được âm thanh vì ứng dụng khác đang dùng loa.';
+        await pause();
+        return;
+      }
+      await _waitResume(gen);
+      if (gen != _gen) return;
       _notify();
       final done = Completer<void>();
       _chunkDone = done;
@@ -500,6 +551,84 @@ class TtsPlayer extends ChangeNotifier {
     }
   }
 
+  static bool _wavFileReady(String path) {
+    try {
+      final f = File(path);
+      return f.existsSync() && f.lengthSync() > 44;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _cancelSynth() {
+    final c = _activeSynth;
+    _activeSynth = null;
+    _activeSynthPath = null;
+    _synthStarted = false;
+    if (c != null && !c.isCompleted) c.complete(false);
+  }
+
+  Future<void> _probeDefaultVoice() async {
+    try {
+      final dv = await _tts.getDefaultVoice.timeout(const Duration(seconds: 2));
+      if (dv is Map && dv.isNotEmpty) _hasDefaultVoice = true;
+    } catch (_) {}
+  }
+
+  Future<void> _ensureTtsConnected() async {
+    if (!_hasDefaultVoice || _ttsReconnecting) return;
+    try {
+      final dv = await _tts.getDefaultVoice.timeout(const Duration(seconds: 2));
+      if (dv is Map && dv.isNotEmpty) return;
+    } catch (_) {}
+    debugPrint('TTS engine disconnected, reconnecting...');
+    await _reconnectTts();
+  }
+
+  Future<bool> _reconnectTts() async {
+    if (_ttsReconnecting) return false;
+    _ttsReconnecting = true;
+    try {
+      final raw = await _tts.getDefaultEngine.timeout(
+        const Duration(seconds: 3),
+      );
+      final engine = raw is String && raw.isNotEmpty ? raw : null;
+      if (engine == null) return false;
+      await _tts.setEngine(engine).timeout(const Duration(seconds: 5));
+      await _tts.awaitSynthCompletion(false);
+      await _tts.setLanguage('vi-VN');
+      await _tts.setVolume(1.0);
+      await _tts.setPitch(pitch);
+      await _restoreVoice();
+      await _probeDefaultVoice();
+      return true;
+    } catch (e) {
+      debugPrint('TTS reconnect error: $e');
+      return false;
+    } finally {
+      _ttsReconnecting = false;
+    }
+  }
+
+  Future<bool> _activateAudioSession() async {
+    try {
+      final session = await AudioSession.instance;
+      return await session.setActive(true);
+    } catch (e) {
+      debugPrint('TTS audio session activate error: $e');
+      return true;
+    }
+  }
+
+  Future<void> _deactivateAudioSession() async {
+    try {
+      final session = await AudioSession.instance;
+      if (session.isConfigured) await session.setActive(false);
+    } catch (e) {
+      debugPrint('TTS audio session deactivate error: $e');
+    }
+  }
+
   Future<String?> _synth(String text, {required String fileName}) async {
     // Chỉ chạy một synth tại một thời điểm: hai synth song song vừa khiến
     // engine trả lỗi (bị bỏ thành nuốt đoạn) vừa ghi đè cùng file chunk khi
@@ -509,18 +638,45 @@ class TtsPlayer extends ChangeNotifier {
       await _synthIdle!.future;
     }
     _synthIdle = Completer<void>();
+    Completer<bool>? done;
     try {
+      await _ensureTtsConnected();
       final dir = await getTemporaryDirectory();
       final path = '${dir.path}/$fileName';
+      try {
+        final f = File(path);
+        if (f.existsSync()) f.deleteSync();
+      } catch (_) {}
+      done = Completer<bool>();
+      _activeSynth = done;
+      _activeSynthPath = path;
+      _synthStarted = false;
       // isFullPath=true: dùng overload File (fd mở phía app) để engine ghi
       // được vào cache riêng; mặc định false đi nhánh MediaStore và kẹt.
       final res = await _tts.synthesizeToFile(text, path, true);
-      debugPrint('TTS synth res=$res exists=${File(path).existsSync()}');
-      return res == 1 ? path : null;
+      if (res != 1) {
+        debugPrint('TTS synth rejected res=$res');
+        return null;
+      }
+      final ok = await done.future.timeout(
+        synthTimeout,
+        onTimeout: () {
+          debugPrint('TTS synth timeout');
+          unawaited(_tts.stop().catchError((_) {}));
+          return false;
+        },
+      );
+      debugPrint('TTS synth ok=$ok exists=${File(path).existsSync()}');
+      return ok ? path : null;
     } catch (e) {
       debugPrint('TTS synth error: $e');
       return null;
     } finally {
+      if (done != null && identical(_activeSynth, done)) {
+        _activeSynth = null;
+        _activeSynthPath = null;
+        _synthStarted = false;
+      }
       _synthIdle?.complete();
       _synthIdle = null;
     }
@@ -536,6 +692,8 @@ class TtsPlayer extends ChangeNotifier {
   }) async {
     var file = await _synth(text, fileName: fileName);
     for (var r = 0; r < 2 && file == null; r++) {
+      if (gen != _gen) return null;
+      if (r == 0) await _reconnectTts();
       if (gen != _gen) return null;
       await Future<void>.delayed(const Duration(milliseconds: 400));
       if (gen != _gen) return null;
@@ -660,6 +818,7 @@ class TtsPlayer extends ChangeNotifier {
     playing = false;
     synthesizing = false;
     await _audio.pause();
+    await _deactivateAudioSession();
     await WakelockPlus.disable();
     _notify();
   }
@@ -692,7 +851,9 @@ class TtsPlayer extends ChangeNotifier {
     _signalResume();
     _chunkDone?.complete();
     _chunkDone = null;
+    _cancelSynth();
     await _audio.stop();
+    await _deactivateAudioSession();
     await _preview.stop();
     await _tts.stop();
     await WakelockPlus.disable();
@@ -739,6 +900,7 @@ class TtsPlayer extends ChangeNotifier {
     _signalResume();
     _chunkDone?.complete();
     _chunkDone = null;
+    _cancelSynth();
     // Chỉ pause, không stop: load file mới ở dưới tự thay nguồn đang phát,
     // còn stop() bỏ platform player cũ rồi phải dựng lại (chậm hơn, và thêm
     // một nguồn sự kiện phải nối lại).
@@ -868,6 +1030,7 @@ class TtsPlayer extends ChangeNotifier {
     _sleepTimer?.cancel();
     _signalResume();
     _chunkDone?.complete();
+    _cancelSynth();
     _audio.dispose();
     _preview.dispose();
     _tts.stop();
