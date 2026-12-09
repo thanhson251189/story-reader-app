@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import '../core/models.dart';
 import 'cjk_utils.dart';
 import 'glossary.dart';
+import 'vietphrase_engine.dart';
 
 enum AiProvider { gemini, deepseek, openaiCompatible }
 
@@ -77,10 +78,7 @@ class AiConfig {
     TranslateStyle.custom => 'Tuỳ chỉnh',
   };
 
-  String resolvedPrompt() {
-    if (style == TranslateStyle.custom && customPrompt.trim().isNotEmpty) {
-      return '${customPrompt.trim()}\n\n$_formatRule';
-    }
+  String resolvedPrompt({PronounProfile? pronounProfile}) {
     final role = switch (style) {
       TranslateStyle.xianxia =>
         'Bạn là dịch giả tiểu thuyết tiên hiệp, tu chân, huyền huyễn Trung–Việt chuyên nghiệp. '
@@ -95,15 +93,33 @@ class AiConfig {
         'Bạn là dịch giả tiểu thuyết đô thị, hiện đại Trung–Việt. '
             'Hãy dịch tự nhiên, gần gũi văn phong tiếng Việt hiện đại, mượt mà khi đọc và nghe audio.',
       TranslateStyle.custom =>
-        'Bạn là dịch giả tiểu thuyết mạng Trung–Việt chuyên nghiệp. '
-            'Hãy dịch mượt mà, tự nhiên, đúng ngữ cảnh.',
+        customPrompt.trim().isNotEmpty
+            ? customPrompt.trim()
+            : 'Bạn là dịch giả tiểu thuyết mạng Trung–Việt chuyên nghiệp. '
+                  'Hãy dịch mượt mà, tự nhiên, đúng ngữ cảnh.',
     };
-    return '$role\n\n$_formatRule';
+
+    final pronounHint = switch (pronounProfile) {
+      PronounProfile.classic => '\n- Ưu tiên xưng hô cổ trang nhất quán theo bối cảnh (ta / ngươi / hắn / nàng / y / đạo hữu / tiền bối).',
+      PronounProfile.modern => '\n- Ưu tiên xưng hô hiện đại tự nhiên theo ngữ cảnh (tôi / bạn / cậu / anh / cô / họ).',
+      PronounProfile.off || null => '',
+    };
+
+    return '$role\n\n$_qualityRule$pronounHint\n\n$_formatRule';
   }
+
+  static const _qualityRule =
+      'TIÊU CHUẨN CHẤT LƯỢNG DỊCH:\n'
+      '- Dịch thoát ý, mượt mà như văn bản tiếng Việt xuất bản; sắp xếp lại trật tự từ theo ngữ pháp tiếng Việt, tránh dịch từng chữ cứng nhắc kiểu Convert.\n'
+      '- Dịch đầy đủ trọn vẹn ý nghĩa, không lược bỏ câu chữ, không tóm tắt và không tự bịa thêm.\n'
+      '- Tuyệt đối không để sót ký tự tiếng Trung (chữ Hán) trong bản dịch.\n'
+      '- Giữ xưng hô nhất quán theo quan hệ và địa vị nhân vật; lời thoại tự nhiên theo ngữ khí.\n'
+      '- Chuyển thành ngữ, ẩn dụ sang cách diễn đạt tiếng Việt tương đương; tên riêng, địa danh, cảnh giới, chiêu thức chuyển Hán-Việt chuẩn và viết hoa đúng quy tắc.';
 
   static const _formatRule =
       'QUY TẮC ĐỊNH DẠNG BẮT BUỘC:\n'
       '- Chỉ trả về bản dịch tiếng Việt, không thêm lời bình, giải thích hay markdown.\n'
+      '- Nếu có khối <<<CONTEXT_ONLY_DO_NOT_TRANSLATE>>>...<<<END_CONTEXT>>> thì chỉ dùng để tham khảo mạch truyện và xưng hô, KHÔNG dịch lại và KHÔNG đưa vào kết quả.\n'
       '- Giữ nguyên y hệt các thẻ đánh dấu đoạn <<<TITLE>>> và <<<P0>>>, <<<P1>>>... ở đầu mỗi dòng tương ứng.\n'
       '- Không gộp hay tách số thứ tự thẻ <<<Pn>>>.\n'
       '- Số chương đổi sang tiếng Việt tự nhiên (ví dụ: Chương 12: ...).';
@@ -116,12 +132,14 @@ class AiTranslator {
 
   AiTranslator({this.client});
 
-  static const _maxBatchChars = 2800;
+  static const _maxBatchChars = 4200;
 
   Future<ChapterContent> translateChapter(
     ChapterContent raw, {
     required AiConfig config,
     List<GlossaryEntry> glossary = const [],
+    PronounProfile? pronounProfile,
+    String? prevChapterContext,
   }) async {
     if (!config.hasKey) {
       throw const TranslationException('Chưa nhập API Key cho AI dịch.');
@@ -130,9 +148,10 @@ class AiTranslator {
     // Chỉ kẹp các mục từ điển thực sự xuất hiện trong chương để tiết kiệm token.
     final relevant = _filterGlossary(raw, glossary);
     final glossaryNote = _buildGlossaryPrompt(relevant);
+    final basePrompt = config.resolvedPrompt(pronounProfile: pronounProfile);
     final systemPrompt = glossaryNote.isEmpty
-        ? config.resolvedPrompt()
-        : '${config.resolvedPrompt()}\n\n$glossaryNote';
+        ? basePrompt
+        : '$basePrompt\n\n$glossaryNote';
 
     final batches = _buildBatches(raw);
     var translatedTitle = CjkUtils.normalizeChapterHeading(raw.title);
@@ -141,6 +160,19 @@ class AiTranslator {
     for (var b = 0; b < batches.length; b++) {
       final batch = batches[b];
       final userPrompt = StringBuffer();
+      final contextBlock = b == 0
+          ? _normalizeContextSnippet(prevChapterContext)
+          : _buildPrevBatchContext(
+              raw.paragraphs,
+              outParagraphs,
+              batches[b - 1].indices,
+            );
+      if (contextBlock.isNotEmpty) {
+        userPrompt.writeln('<<<CONTEXT_ONLY_DO_NOT_TRANSLATE>>>');
+        userPrompt.writeln(contextBlock);
+        userPrompt.writeln('<<<END_CONTEXT>>>');
+        userPrompt.writeln();
+      }
       if (batch.includeTitle) {
         userPrompt.writeln('<<<TITLE>>> ${raw.title}');
       }
@@ -171,6 +203,59 @@ class AiTranslator {
       });
     }
 
+    // Hậu kiểm: tìm các đoạn tiếng Trung bị bỏ sót hoặc vẫn còn sót chữ Hán để dịch bù 1 lượt.
+    final badIndices = _findBadParagraphIndices(raw.paragraphs, outParagraphs);
+    if (badIndices.isNotEmpty && badIndices.length <= 25) {
+      final retryPrompt = StringBuffer(
+        'LƯU Ý QUAN TRỌNG: Các đoạn dưới đây trước đó bị bỏ sót hoặc còn chữ Hán. '
+        'Hãy dịch đầy đủ 100% sang tiếng Việt và giữ nguyên từng thẻ <<<Pn>>>:\n\n',
+      );
+      for (final idx in badIndices) {
+        retryPrompt.writeln('<<<P$idx>>> ${raw.paragraphs[idx]}');
+      }
+      try {
+        final retryText = await _callModel(
+          config: config,
+          systemPrompt: systemPrompt,
+          userPrompt: retryPrompt.toString().trim(),
+        );
+        final retried = _parseBatchResponse(
+          retryText,
+          expectTitle: false,
+          expectedIndices: badIndices,
+          fallbackParagraphs: raw.paragraphs,
+          fallbackTitle: translatedTitle,
+        );
+        retried.paragraphs.forEach((idx, text) {
+          if (idx >= 0 &&
+              idx < outParagraphs.length &&
+              text.trim().isNotEmpty) {
+            final oldCjk = CjkUtils.stats(outParagraphs[idx]).cjk;
+            final newCjk = CjkUtils.stats(text).cjk;
+            if (outParagraphs[idx].trim().isEmpty || newCjk <= oldCjk) {
+              outParagraphs[idx] = text;
+            }
+          }
+        });
+      } catch (_) {
+        // Bỏ qua lỗi mạng/API ở lượt vá phụ, kiểm tra ngưỡng chất lượng bên dưới.
+      }
+    }
+
+    var chineseParaCount = 0;
+    for (final p in raw.paragraphs) {
+      if (CjkUtils.stats(p).cjk > 0) chineseParaCount++;
+    }
+    final remainingBad = _findBadParagraphIndices(
+      raw.paragraphs,
+      outParagraphs,
+    );
+    if (chineseParaCount >= 4 && remainingBad.length * 2 > chineseParaCount) {
+      throw const TranslationException(
+        'AI trả về bản dịch thiếu nhiều đoạn, hãy thử dịch lại.',
+      );
+    }
+
     return ChapterContent(
       url: raw.url,
       title: translatedTitle,
@@ -181,6 +266,49 @@ class AiTranslator {
       nextUrl: raw.nextUrl,
       prevUrl: raw.prevUrl,
     );
+  }
+
+  static List<int> _findBadParagraphIndices(
+    List<String> rawParagraphs,
+    List<String> outParagraphs,
+  ) {
+    final bad = <int>[];
+    for (var i = 0; i < rawParagraphs.length; i++) {
+      if (CjkUtils.stats(rawParagraphs[i]).cjk == 0) continue;
+      final out = outParagraphs[i].trim();
+      if (out.isEmpty || CjkUtils.stats(out).cjk >= 2) {
+        bad.add(i);
+      }
+    }
+    return bad;
+  }
+
+  static String _normalizeContextSnippet(String? raw) {
+    if (raw == null) return '';
+    final t = raw.trim();
+    if (t.isEmpty) return '';
+    return t.length > 500 ? t.substring(t.length - 500) : t;
+  }
+
+  static String _buildPrevBatchContext(
+    List<String> rawParagraphs,
+    List<String> outParagraphs,
+    List<int> prevIndices,
+  ) {
+    final lines = <String>[];
+    var totalLen = 0;
+    for (var i = prevIndices.length - 1; i >= 0 && lines.length < 3; i--) {
+      final idx = prevIndices[i];
+      if (idx < 0 || idx >= outParagraphs.length) continue;
+      final translated = outParagraphs[idx].trim();
+      final source = rawParagraphs[idx].trim();
+      if (translated.isEmpty || CjkUtils.stats(translated).cjk >= 2) continue;
+      final item = 'Gốc: $source\nDịch: $translated';
+      if (totalLen + item.length > 600 && lines.isNotEmpty) break;
+      lines.add(item);
+      totalLen += item.length;
+    }
+    return lines.reversed.join('\n');
   }
 
   /// Kiểm tra kết nối & API key bằng một câu kiếm hiệp ngắn.
@@ -311,6 +439,31 @@ class AiTranslator {
     r'<<<\s*(TITLE|P\s*(\d+))\s*>>>\s*',
     caseSensitive: false,
   );
+  static final _contextBlockRe = RegExp(
+    r'<<<\s*CONTEXT_ONLY_DO_NOT_TRANSLATE\s*>>>[\s\S]*?<<<\s*END_CONTEXT\s*>>>',
+    caseSensitive: false,
+  );
+  static final _codeFenceWrapRe = RegExp(
+    r'^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```$',
+  );
+
+  static String _stripWrapperNoise(String response) {
+    var cleaned = response
+        .replaceAll(_contextBlockRe, '')
+        .replaceAll(
+          RegExp(
+            r'<<<\s*(CONTEXT_ONLY_DO_NOT_TRANSLATE|END_CONTEXT)\s*>>>',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .trim();
+    final fence = _codeFenceWrapRe.firstMatch(cleaned);
+    if (fence != null) {
+      cleaned = fence.group(1)!.trim();
+    }
+    return cleaned;
+  }
 
   static ({String? title, Map<int, String> paragraphs}) _parseBatchResponse(
     String response, {
@@ -319,10 +472,11 @@ class AiTranslator {
     required List<String> fallbackParagraphs,
     required String fallbackTitle,
   }) {
-    final matches = _markerRe.allMatches(response).toList();
+    final cleanResponse = _stripWrapperNoise(response);
+    final matches = _markerRe.allMatches(cleanResponse).toList();
     if (matches.isEmpty) {
       // Fallback khi AI bỏ qua marker: tách theo dòng không rỗng.
-      final lines = response
+      final lines = cleanResponse
           .split(RegExp(r'\r?\n+'))
           .map((l) => l.trim())
           .where((l) => l.isNotEmpty)
@@ -362,8 +516,8 @@ class AiTranslator {
       final m = matches[i];
       final end = (i + 1 < matches.length)
           ? matches[i + 1].start
-          : response.length;
-      final body = response.substring(m.end, end).trim();
+          : cleanResponse.length;
+      final body = cleanResponse.substring(m.end, end).trim();
       final tag = m.group(1)!.toUpperCase();
       if (tag == 'TITLE') {
         if (body.isNotEmpty) title = body;

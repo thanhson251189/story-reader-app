@@ -119,6 +119,86 @@ class VietPhraseEngine {
     'hơi',
     'khá',
     'thật',
+    'vô số',
+    'toàn bộ',
+    'tất cả',
+    'những',
+    'màu',
+    'màu đen',
+    'màu trắng',
+    'màu đỏ',
+    'màu xanh',
+    'màu vàng',
+    'màu tím',
+    'màu bạc',
+    'băng lãnh',
+    'lạnh lẽo',
+    'nóng rực',
+    'khổng lồ',
+    'nhỏ bé',
+    'đáng sợ',
+    'kinh khủng',
+    'thần bí',
+    'cổ xưa',
+    'xa lạ',
+    'quen thuộc',
+    'bình tĩnh',
+    'trầm trọng',
+    'nồng đậm',
+    'mãnh liệt',
+    'nhẹ nhàng',
+    'đặc biệt',
+    'bình thường',
+    'kỳ lạ',
+    'lợi hại',
+    'cường đại',
+    'đen',
+    'trắng',
+    'đỏ',
+    'xanh',
+    'vàng',
+    'tím',
+  };
+
+  static const _zaiTwoCharLocs = <({String cn, String vi})>[
+    (cn: '之中', vi: 'trong'),
+    (cn: '之内', vi: 'trong'),
+    (cn: '之外', vi: 'ngoài'),
+    (cn: '之上', vi: 'trên'),
+    (cn: '之下', vi: 'dưới'),
+    (cn: '之前', vi: 'trước'),
+    (cn: '之后', vi: 'sau'),
+    (cn: '里面', vi: 'trong'),
+    (cn: '外面', vi: 'ngoài'),
+    (cn: '上面', vi: 'trên'),
+    (cn: '下面', vi: 'dưới'),
+    (cn: '前面', vi: 'trước'),
+    (cn: '后面', vi: 'sau'),
+    (cn: '旁边', vi: 'bên cạnh'),
+    (cn: '周围', vi: 'xung quanh'),
+    (cn: '面前', vi: 'trước mặt'),
+    (cn: '背后', vi: 'sau lưng'),
+    (cn: '眼前', vi: 'trước mắt'),
+    (cn: '心中', vi: 'trong lòng'),
+    (cn: '手里', vi: 'trong tay'),
+    (cn: '手中', vi: 'trong tay'),
+    (cn: '眼里', vi: 'trong mắt'),
+    (cn: '眼中', vi: 'trong mắt'),
+    (cn: '身上', vi: 'trên người'),
+    (cn: '脸上', vi: 'trên mặt'),
+    (cn: '头顶', vi: 'trên đỉnh đầu'),
+  ];
+
+  static const _zaiOneCharLocs = <int, String>{
+    0x91CC: 'trong', // 里
+    0x4E2D: 'trong', // 中
+    0x4E0A: 'trên', // 上
+    0x4E0B: 'dưới', // 下
+    0x5185: 'trong', // 内
+    0x5916: 'ngoài', // 外
+    0x524D: 'trước', // 前
+    0x540E: 'sau', // 后
+    0x65C1: 'bên cạnh', // 旁
   };
 
   static const _baComplements = <String>[
@@ -305,20 +385,39 @@ class VietPhraseEngine {
     );
 
     ({String val, int len})? matchPairConjunction(int pos) {
-      const pairs = <({String k1, String k2, String p1, String p2})>[
-        (k1: '一边', k2: '一边', p1: 'vừa ', p2: ' vừa '),
-        (k1: '一面', k2: '一面', p1: 'vừa ', p2: ' vừa '),
-        (k1: '不仅', k2: '而且', p1: 'không chỉ ', p2: ', mà còn '),
-        (k1: '不但', k2: '而且', p1: 'không chỉ ', p2: ', mà còn '),
-        (k1: '虽然', k2: '但是', p1: 'tuy ', p2: ', nhưng '),
-        (k1: '因为', k2: '所以', p1: 'vì ', p2: ', cho nên '),
+      const pairs = <({String k1, String k2, String p1, String p2, int maxX})>[
+        (k1: '一边', k2: '一边', p1: 'vừa ', p2: ' vừa ', maxX: 12),
+        (k1: '一面', k2: '一面', p1: 'vừa ', p2: ' vừa ', maxX: 12),
+        (k1: '不仅', k2: '而且', p1: 'không chỉ ', p2: ', mà còn ', maxX: 12),
+        (k1: '不但', k2: '而且', p1: 'không chỉ ', p2: ', mà còn ', maxX: 12),
+        (k1: '虽然', k2: '但是', p1: 'tuy ', p2: ', nhưng ', maxX: 12),
+        (k1: '虽然', k2: '但', p1: 'tuy ', p2: ', nhưng ', maxX: 12),
+        (k1: '虽然', k2: '却', p1: 'tuy ', p2: ', nhưng lại ', maxX: 12),
+        (k1: '尽管', k2: '但是', p1: 'dù ', p2: ', nhưng ', maxX: 12),
+        (k1: '尽管', k2: '但', p1: 'dù ', p2: ', nhưng ', maxX: 12),
+        (k1: '尽管', k2: '却', p1: 'dù ', p2: ', nhưng lại ', maxX: 12),
+        (k1: '因为', k2: '所以', p1: 'vì ', p2: ', cho nên ', maxX: 12),
+        (k1: '既然', k2: '那么', p1: 'đã ', p2: ', thì ', maxX: 12),
+        (k1: '既然', k2: '就', p1: 'đã ', p2: ', thì ', maxX: 12),
+        (k1: '只要', k2: '就', p1: 'chỉ cần ', p2: ', thì ', maxX: 12),
+        (k1: '只有', k2: '才', p1: 'chỉ có ', p2: ', mới ', maxX: 12),
+        (k1: '无论', k2: '都', p1: 'bất kể ', p2: ', đều ', maxX: 12),
+        (k1: '不管', k2: '都', p1: 'bất kể ', p2: ', đều ', maxX: 12),
+        (k1: '不是', k2: '而是', p1: 'không phải ', p2: ', mà là ', maxX: 12),
+        (k1: '与其', k2: '不如', p1: 'thà ', p2: ', còn hơn ', maxX: 12),
+        (k1: '哪怕', k2: '也', p1: 'cho dù ', p2: ', cũng ', maxX: 12),
+        (k1: '就算', k2: '也', p1: 'cho dù ', p2: ', cũng ', maxX: 12),
+        (k1: '即使', k2: '也', p1: 'cho dù ', p2: ', cũng ', maxX: 12),
+        (k1: '越', k2: '越', p1: 'càng ', p2: ' càng ', maxX: 4),
       ];
       for (final pair in pairs) {
         final k1Runes = pair.k1.runes.toList(growable: false);
         if (!_matchesRunes(runes, pos, k1Runes)) continue;
+        // Không phá cụm cố định bắt đầu bằng `越` như `越来越`.
+        if (pair.k1 == '越' && matchPhrase(pos) != null) continue;
         final xStart = pos + k1Runes.length;
         final k2Runes = pair.k2.runes.toList(growable: false);
-        final scanMax = (xStart + 14).clamp(xStart, runes.length);
+        final scanMax = (xStart + pair.maxX + 2).clamp(xStart, runes.length);
         for (var j = xStart + 1; j <= scanMax - k2Runes.length; j++) {
           final prev = runes[j - 1];
           if (_isSentenceStopRune(prev)) break;
@@ -329,7 +428,7 @@ class VietPhraseEngine {
             xEnd--;
           }
           final xLen = xEnd - xStart;
-          if (xLen < 1 || xLen > 12) continue;
+          if (xLen < 1 || xLen > pair.maxX) continue;
           final yStart = j + k2Runes.length;
           var yEnd = yStart;
           final yLimit = (yStart + 12).clamp(yStart, runes.length);
@@ -350,6 +449,81 @@ class VietPhraseEngine {
       return null;
     }
 
+    ({String val, int len})? matchDeShiHou(int pos) {
+      if (runes[pos] == 0x7684 /* 的 */ ) return null;
+      var innerStart = pos;
+      if (runes[pos] == 0x5728 /* 在 */ && matchPhrase(pos) == null) {
+        innerStart = pos + 1;
+      }
+      final limit = runes.length - 3;
+      if (innerStart + 1 > limit) return null;
+      final maxDe = (innerStart + 8) < limit ? (innerStart + 8) : limit;
+      for (var dePos = innerStart + 1; dePos <= maxDe; dePos++) {
+        final prev = runes[dePos - 1];
+        if (!CjkUtils.isCjkRune(prev) || _isClauseStopRune(prev)) break;
+        if (_matchesRunes(runes, dePos, const [
+          0x7684,
+          0x65F6,
+          0x5019,
+        ] /* 的时候 */)) {
+          final inner = subConvert(innerStart, dePos).trim();
+          if (inner.isEmpty) return null;
+          return (val: 'khi $inner', len: dePos + 3 - pos);
+        }
+      }
+      return null;
+    }
+
+    ({String val, int len})? matchZaiLocation(int pos) {
+      if (runes[pos] != 0x5728 /* 在 */ ) return null;
+      if (matchPhrase(pos) != null) return null;
+      final xStart = pos + 1;
+      final limit = runes.length - 1;
+      if (xStart + 1 > limit || !CjkUtils.isCjkRune(runes[xStart])) {
+        return null;
+      }
+      var deCount = 0;
+      final maxK = (xStart + 7) < limit ? (xStart + 7) : limit;
+      for (var k = xStart + 1; k <= maxK; k++) {
+        final prev = runes[k - 1];
+        if (!CjkUtils.isCjkRune(prev) || _isClauseStopRune(prev)) break;
+        if (prev == 0x7684 /* 的 */ ) {
+          deCount++;
+          if (deCount > 1) break;
+        }
+        // Không để chữ `的` đứng ngay sát phương vị từ.
+        if (prev == 0x7684) continue;
+
+        String? locVi;
+        var locLen = 0;
+        for (final loc in _zaiTwoCharLocs) {
+          final pat = loc.cn.runes.toList(growable: false);
+          if (_matchesRunes(runes, k, pat)) {
+            final pAtK = matchPhrase(k);
+            if (pAtK != null && pAtK.len > 2) continue;
+            locVi = loc.vi;
+            locLen = 2;
+            break;
+          }
+        }
+        if (locVi == null) {
+          final one = _zaiOneCharLocs[runes[k]];
+          if (one != null &&
+              matchPhrase(k) == null &&
+              matchAnyEntity(k) == null) {
+            locVi = one;
+            locLen = 1;
+          }
+        }
+        if (locVi != null) {
+          final xOut = subConvert(xStart, k).trim();
+          if (xOut.isEmpty) return null;
+          return (val: '$locVi $xOut', len: k + locLen - pos);
+        }
+      }
+      return null;
+    }
+
     int matchBaObjUnitLen(int pos) {
       if (pos >= runes.length || !CjkUtils.isCjkRune(runes[pos])) return 0;
       final u = matchUserName(pos)?.len ?? 0;
@@ -361,8 +535,10 @@ class VietPhraseEngine {
     }
 
     ({String val, int len})? matchBaSentence(int pos) {
-      if (runes[pos] != 0x628A /* 把 */ ) return null;
-      // Không phá cụm ghép bắt đầu bằng `把` như `把握`, `把手`, `把关`.
+      if (runes[pos] != 0x628A /* 把 */ && runes[pos] != 0x5C06 /* 将 */ ) {
+        return null;
+      }
+      // Không phá cụm ghép bắt đầu bằng `把`/`将` như `把握`, `把手`, `将军`, `将来`, `将要`.
       if (matchPhrase(pos) != null) return null;
       final oStart = pos + 1;
       if (oStart >= runes.length || !CjkUtils.isCjkRune(runes[oStart])) {
@@ -509,8 +685,10 @@ class VietPhraseEngine {
     ({String val, int len})? matchGrammar(int pos) {
       if (!useLuatNhan || grammarDepth >= _maxGrammarDepth) return null;
       return matchPairConjunction(pos) ??
+          matchDeShiHou(pos) ??
           matchBaSentence(pos) ??
-          matchBiComparison(pos);
+          matchBiComparison(pos) ??
+          matchZaiLocation(pos);
     }
 
     final tokens = <String>[];
@@ -651,8 +829,14 @@ class VietPhraseEngine {
 
   static const _deMarker = '\u0000DE\u0000';
 
-  /// Ghép token thành câu, xử lý đảo ngữ đơn giản `A 的 B` → `B của A` khi A, B
-  /// là cụm ngắn không chứa dấu câu.
+  static final _dupFunctionWordRe = RegExp(
+    r'(?<![\p{L}\p{N}])(của|đã|là|rất|không)\s+\1(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+
+  /// Ghép token thành câu, xử lý đảo ngữ đơn giản `A 的 B` → `B của A` hoặc `B A`
+  /// khi A là định ngữ/tính từ ngắn không chứa dấu câu.
   static String _joinTokens(List<String> tokens, {required bool invertDe}) {
     final work = List<String>.of(tokens);
     if (invertDe) {
@@ -665,7 +849,10 @@ class VietPhraseEngine {
           final b = _renderRange(work, right.$1, right.$2);
           final aLower = a.trimLeft().toLowerCase();
           final isModifierAdj = _deLeftModifiers.any(
-            (m) => aLower == m || aLower.startsWith('$m '),
+            (m) =>
+                aLower == m ||
+                aLower.startsWith('$m ') ||
+                aLower.endsWith(' $m'),
           );
           final replacement = isModifierAdj ? '$b $a' : '$b của $a';
           work.replaceRange(left.$1, right.$2 + 1, [replacement]);
@@ -692,7 +879,9 @@ class VietPhraseEngine {
       if (needSpace) out.write(' ');
       out.write(t);
     }
-    return out.toString();
+    var joined = out.toString();
+    joined = joined.replaceAllMapped(_dupFunctionWordRe, (m) => m[1]!);
+    return joined;
   }
 
   static (int, int)? _findPhraseRangeLeft(List<String> work, int deIdx) {

@@ -166,14 +166,24 @@ class BpeTokenizer {
   }
 
   /// Mã hoá văn bản sang chuỗi token IDs BPE (có gắn `</s>` ở cuối nếu [appendEos]).
+  /// Tách theo khoảng trắng trước khi chạy BPE để khớp chính xác chuẩn
+  /// `WhitespaceSplit + Metaspace` của MarianMT/SentencePiece.
   List<int> encode(String text, {bool appendEos = true, int maxTokens = 480}) {
     final normalized = _normalizeSentencePieceInput(text);
     if (normalized.isEmpty) return const [];
 
-    final spaced = '\u2581${normalized.replaceAll(' ', '\u2581')}';
-    final syms = <String>[for (final r in spaced.runes) String.fromCharCode(r)];
+    final maxContent = appendEos
+        ? (maxTokens - 1).clamp(1, maxTokens)
+        : maxTokens;
+    final out = <int>[];
 
-    if (syms.length >= 2) {
+    for (final word in normalized.split(' ')) {
+      if (word.isEmpty || out.length >= maxContent) continue;
+      final syms = <String>[
+        '\u2581',
+        for (final r in word.runes) String.fromCharCode(r),
+      ];
+
       while (syms.length >= 2) {
         var bestIdx = -1;
         var bestScore = double.negativeInfinity;
@@ -188,31 +198,28 @@ class BpeTokenizer {
           }
         }
         if (bestIdx < 0) break;
-        final merged = '${syms[bestIdx]}${syms[bestIdx + 1]}';
-        syms[bestIdx] = merged;
+        syms[bestIdx] = '${syms[bestIdx]}${syms[bestIdx + 1]}';
         syms.removeAt(bestIdx + 1);
+      }
+
+      for (final sym in syms) {
+        if (out.length >= maxContent) break;
+        final id = pieceToId[sym];
+        if (id != null) {
+          out.add(id);
+          continue;
+        }
+        // Byte fallback `<0xNN>` theo chuẩn SentencePiece.
+        final utfBytes = utf8.encode(sym);
+        for (final b in utfBytes) {
+          if (out.length >= maxContent) break;
+          final hex = b.toRadixString(16).toUpperCase().padLeft(2, '0');
+          out.add(pieceToId['<0x$hex>'] ?? unkId);
+        }
       }
     }
 
-    final maxContent = appendEos
-        ? (maxTokens - 1).clamp(1, maxTokens)
-        : maxTokens;
-    final out = <int>[];
-    for (final sym in syms) {
-      if (out.length >= maxContent) break;
-      final id = pieceToId[sym];
-      if (id != null) {
-        out.add(id);
-        continue;
-      }
-      // Byte fallback `<0xNN>` theo chuẩn SentencePiece.
-      final utfBytes = utf8.encode(sym);
-      for (final b in utfBytes) {
-        if (out.length >= maxContent) break;
-        final hex = b.toRadixString(16).toUpperCase().padLeft(2, '0');
-        out.add(pieceToId['<0x$hex>'] ?? unkId);
-      }
-    }
+    if (out.isEmpty) return const [];
     if (appendEos) {
       out.add(eosId);
     }

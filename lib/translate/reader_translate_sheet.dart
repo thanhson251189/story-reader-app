@@ -32,6 +32,7 @@ Future<ReaderTranslateAction?> showReaderTranslateSheet(
 }) async {
   final svc = ref.read(translationServiceProvider);
   final db = ref.read(appDbProvider);
+  await svc.dict.ensureLoaded();
   var override = await svc.getStoryModeOverride(storyUrl);
   final pronounOverride = await svc.getStoryPronounOverride(storyUrl);
   var settings = await svc.loadSettings();
@@ -79,6 +80,36 @@ Future<ReaderTranslateAction?> showReaderTranslateSheet(
                   'Đang hiển thị: $engineLabel',
                   style: Theme.of(ctx).textTheme.bodySmall,
                 ),
+                if (engineUsed == 'convert' &&
+                    !hasPreferredAi &&
+                    !svc.dict.status.hasFullVietPhrase) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.info_outline,
+                          size: 18,
+                          color: Theme.of(ctx).colorScheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Mẹo: Tải gói AI trên máy (HachimiMT / MoxhiMT) hoặc Từ điển đầy đủ trong Cài đặt dịch để câu văn mượt và sát nghĩa hơn.',
+                            style: Theme.of(ctx).textTheme.bodySmall,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 Text(
                   'Chế độ cho truyện này',

@@ -98,12 +98,13 @@ class MainActivity : AudioServiceActivity() {
                     @Suppress("UNCHECKED_CAST")
                     val rawSeqs = args?.get("sequences") as? List<List<Number>>
                     val maxNewTokens = (args?.get("maxNewTokens") as? Number)?.toInt() ?: 256
+                    val beamWidth = (args?.get("beamWidth") as? Number)?.toInt() ?: 3
                     if (rawSeqs == null) {
                         result.error("BAD_ARGS", "Thiếu danh sách token đầu vào", null)
                     } else {
                         val seqs = rawSeqs.map { row -> row.map { it.toInt() } }
                         onnxMtEngine.executeAsync(
-                            block = { onnxMtEngine.translateBatch(seqs, maxNewTokens) },
+                            block = { onnxMtEngine.translateBatch(seqs, maxNewTokens, beamWidth) },
                             onResult = { out -> runOnUiThread { result.success(out) } },
                             onError = { e ->
                                 val msg = e.message?.takeIf { it.isNotBlank() } ?: e.toString()

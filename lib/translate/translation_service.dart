@@ -24,6 +24,7 @@ class TranslationSettings {
   final bool filterParticles;
   final PronounProfile pronounProfile;
   final LocalMtModelId localMtModel;
+  final int localMtBeamWidth;
   final int translateAheadCount;
   final AiConfig aiConfig;
 
@@ -36,6 +37,7 @@ class TranslationSettings {
     required this.filterParticles,
     this.pronounProfile = PronounProfile.classic,
     this.localMtModel = LocalMtModelId.moxhi30,
+    this.localMtBeamWidth = TranslationService.defaultLocalMtBeamWidth,
     this.translateAheadCount = TranslationService.defaultTranslateAhead,
     required this.aiConfig,
   });
@@ -69,6 +71,8 @@ class TranslationService {
   static const keyFilterParticles = 'translateFilterParticles';
   static const keyPronounProfile = 'translatePronounProfile';
   static const keyLocalMtModel = 'translateLocalMtModel';
+  static const keyLocalMtBeamWidth = 'translateLocalMtBeamWidth';
+  static const defaultLocalMtBeamWidth = 3;
   static const keyTranslateAheadCount = 'translateAheadCount';
   static const defaultTranslateAhead = 3;
   static const maxTranslateAhead = 20;
@@ -194,6 +198,10 @@ class TranslationService {
     final localMtModel = LocalMtPack.parseId(
       await db.getSetting(keyLocalMtModel),
     );
+    final rawBeam = int.tryParse(
+      await db.getSetting(keyLocalMtBeamWidth) ?? '',
+    );
+    final localMtBeamWidth = (rawBeam ?? defaultLocalMtBeamWidth).clamp(1, 4);
     final rawAhead = int.tryParse(
       await db.getSetting(keyTranslateAheadCount) ?? '',
     );
@@ -240,6 +248,7 @@ class TranslationService {
       filterParticles: filterParticles,
       pronounProfile: pronounProfile,
       localMtModel: localMtModel,
+      localMtBeamWidth: localMtBeamWidth,
       translateAheadCount: translateAheadCount,
       aiConfig: AiConfig(
         provider: provider,
@@ -432,6 +441,7 @@ class TranslationService {
   /// Chạy mô hình AI Offline ONNX (Moxhi / Hachimi) và lưu cache theo model id.
   Future<({ChapterContent chapter, String model})> translateWithLocalMt(
     ChapterContent raw, {
+    String? storyUrl,
     bool force = false,
     LocalMtPack? packOverride,
   }) async {
@@ -464,7 +474,19 @@ class TranslationService {
     }
 
     final fut = () async {
-      final translated = await localMt.translateChapter(raw, pack: pack);
+      await dict.ensureLoaded();
+      final glossary = await db.getGlossary(storyUrl: storyUrl);
+      final pronounProfile = storyUrl != null
+          ? await resolvePronounProfile(storyUrl, settings)
+          : settings.pronounProfile;
+      final translated = await localMt.translateChapter(
+        raw,
+        pack: pack,
+        glossary: glossary,
+        fallbackConverter: converter,
+        pronounProfile: pronounProfile,
+        beamWidth: settings.localMtBeamWidth,
+      );
       await db.saveTranslation(
         raw.url,
         engine: 'local_mt',
@@ -516,6 +538,7 @@ class TranslationService {
     }
     final res = await translateWithLocalMt(
       raw,
+      storyUrl: storyUrl,
       force: force,
       packOverride: target.pack,
     );
@@ -528,10 +551,32 @@ class TranslationService {
   }) async {
     final settings = await loadSettings();
     final glossary = await db.getGlossary(storyUrl: storyUrl);
+    final pronounProfile = await resolvePronounProfile(storyUrl, settings);
+    String? prevChapterContext;
+    if (raw.prevUrl != null && raw.prevUrl!.isNotEmpty) {
+      final prevCached = await db.getCachedTranslation(
+        raw.prevUrl!,
+        engine: 'ai',
+      );
+      if (prevCached != null && prevCached.paragraphs.isNotEmpty) {
+        final tail = prevCached.paragraphs
+            .where((p) => p.trim().isNotEmpty)
+            .toList();
+        if (tail.isNotEmpty) {
+          final start = tail.length > 3 ? tail.length - 3 : 0;
+          final snippet = tail.sublist(start).join('\n');
+          prevChapterContext = snippet.length > 450
+              ? snippet.substring(snippet.length - 450)
+              : snippet;
+        }
+      }
+    }
     final translated = await ai.translateChapter(
       raw,
       config: settings.aiConfig,
       glossary: glossary,
+      pronounProfile: pronounProfile,
+      prevChapterContext: prevChapterContext,
     );
     await db.saveTranslation(
       raw.url,

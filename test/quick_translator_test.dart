@@ -362,5 +362,70 @@ void main() {
         expect(eng.convertText('韩立的飞剑'), 'Phi kiếm của Hàn Lập');
       },
     );
+
+    test(
+      'mở rộng 将, 在...phương vị, X的时候, liên từ mới, tính từ 的 và khử lặp hư từ',
+      () {
+        final eng = VietPhraseEngine(
+          DictManager(
+            phienAmOverride: const {
+              '他': 'tha',
+              '说': 'nói',
+              '话': 'lời',
+              '在': 'tại',
+              '意': 'ý',
+            },
+            pronounsOverride: CompactPhraseDict.fromText('他=hắn\n我=ta\n'),
+            vietPhraseOverride: CompactPhraseDict.fromText(
+              '不=không\n'
+              '飞剑=phi kiếm\n'
+              '祭出=tế ra\n'
+              '将军=tướng quân\n'
+              '房间=căn phòng\n'
+              '山峰=đỉnh núi\n'
+              '大殿=đại điện\n'
+              '在意=để ý\n'
+              '说话=nói chuyện\n'
+              '黑色=màu đen\n'
+              '长剑=trường kiếm\n'
+              '很强=rất mạnh\n'
+              '不怕=không sợ\n'
+              '努力=nỗ lực\n'
+              '成功=thành công\n'
+              '敌人=kẻ địch\n'
+              '朋友=bạn bè\n'
+              '走=đi\n'
+              '远=xa\n'
+              '越来越=ngày càng\n'
+              '强大=cường đại\n'
+              '已经=đã\n'
+              '离开=rời đi\n',
+            ),
+          ),
+        );
+
+        expect(eng.convertText('将飞剑祭出'), 'Tế ra phi kiếm');
+        expect(eng.convertText('将军在房间里'), 'Tướng quân trong căn phòng');
+        expect(eng.convertText('在山峰之上'), 'Trên đỉnh núi');
+        expect(eng.convertText('在大殿之外'), 'Ngoài đại điện');
+        expect(eng.convertText('他不在意'), 'Hắn không để ý');
+
+        expect(eng.convertText('他说话的时候'), 'Khi hắn nói chuyện');
+        expect(eng.convertText('在他说话的时候'), 'Khi hắn nói chuyện');
+
+        expect(eng.convertText('虽然很强，但不怕'), 'Tuy rất mạnh, nhưng không sợ');
+        expect(eng.convertText('只要努力，就成功'), 'Chỉ cần nỗ lực, thì thành công');
+        expect(eng.convertText('只有努力，才成功'), 'Chỉ có nỗ lực, mới thành công');
+        expect(
+          eng.convertText('不是敌人，而是朋友'),
+          'Không phải kẻ địch, mà là bạn bè',
+        );
+        expect(eng.convertText('越走越远'), 'Càng đi càng xa');
+        expect(eng.convertText('越来越强大'), 'Ngày càng cường đại');
+
+        expect(eng.convertText('黑色的长剑'), 'Trường kiếm màu đen');
+        expect(eng.convertText('已经已经离开'), 'Đã rời đi');
+      },
+    );
   });
 }

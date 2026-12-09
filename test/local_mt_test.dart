@@ -11,14 +11,19 @@ import 'package:story_reader/data/app_db.dart';
 import 'package:story_reader/fetcher/web_fetcher.dart';
 import 'package:story_reader/translate/batch_story_translator.dart';
 import 'package:story_reader/translate/bpe_tokenizer.dart';
+import 'package:story_reader/translate/compact_phrase_dict.dart';
+import 'package:story_reader/translate/dict_manager.dart';
+import 'package:story_reader/translate/glossary.dart';
 import 'package:story_reader/translate/local_mt_models.dart';
 import 'package:story_reader/translate/local_mt_translator.dart';
 import 'package:story_reader/translate/translation_service.dart';
+import 'package:story_reader/translate/vietphrase_engine.dart';
 
 class _FakeLocalMtBackend implements LocalMtBackend {
   final Map<List<int>, List<int>> Function(Map<String, Object?> args)
   onTranslate;
   Map<String, Object?>? lastLoadedArgs;
+  int? lastBeamWidth;
   int unloadCalls = 0;
 
   _FakeLocalMtBackend(this.onTranslate);
@@ -32,8 +37,10 @@ class _FakeLocalMtBackend implements LocalMtBackend {
   @override
   Future<List<List<int>>> translateBatch(
     List<List<int>> sequences,
-    int maxNewTokens,
-  ) async {
+    int maxNewTokens, {
+    int beamWidth = 3,
+  }) async {
+    lastBeamWidth = beamWidth;
     final map = onTranslate(lastLoadedArgs ?? const {});
     return [
       for (final seq in sequences)
@@ -341,6 +348,36 @@ void main() {
         );
       },
     );
+
+    test('encode tách theo khoảng trắng, không merge vượt biên từ', () {
+      final tok = BpeTokenizer.fromHuggingFaceJson(
+        jsonEncode({
+          'model': {
+            'type': 'BPE',
+            'vocab': {
+              '<pad>': 0,
+              '<s>': 1,
+              '</s>': 2,
+              '<unk>': 3,
+              '\u2581': 4,
+              'a': 5,
+              'b': 6,
+              '\u2581a': 7,
+              '\u2581b': 8,
+              'a\u2581': 9,
+              'a\u2581b': 10,
+            },
+            'merges': [
+              ['a', '\u2581'],
+              ['a\u2581', 'b'],
+              ['\u2581', 'a'],
+              ['\u2581', 'b'],
+            ],
+          },
+        }),
+      );
+      expect(tok.encode('a b'), [7, 8, 2]);
+    });
   });
 
   group('LocalMtTranslator & BatchStoryTranslator', () {
@@ -508,5 +545,119 @@ void main() {
         expect(p3.done, 1);
       },
     );
+
+    test('splitForModel giữ dấu đóng ngoặc cùng câu kết thúc và nhận diện gói FP16', () {
+      final dialog =
+          '“${List.filled(139, '修').join('')}！”他说道。“${List.filled(40, '仙').join('')}。”';
+      final chunks = LocalMtTranslator.splitForModel(dialog);
+      expect(chunks.length, greaterThanOrEqualTo(2));
+      expect(chunks.first, endsWith('！”'));
+
+      expect(
+        LocalMtPack.parseId('hachimi60qt_fp16'),
+        LocalMtModelId.hachimi60qtFp16,
+      );
+      final fp16 = LocalMtPack.byId(LocalMtModelId.hachimi60qtFp16);
+      expect(fp16.layout, 'split');
+      expect(fp16.files.any((f) => f.remoteUrl.contains('/fp16/')), isTrue);
+    });
+
+    test('translateChapter sửa Glossary, vá chữ Hán lọt qua Convert và truyền beamWidth', () async {
+      final tmpDir = Directory.systemTemp.createTempSync('local_mt_post_');
+      addTearDown(() {
+        if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+      });
+
+      final dir = Directory(p.join(tmpDir.path, 'local_mt', 'moxhi30'));
+      await dir.create(recursive: true);
+      for (final spec in LocalMtPack.moxhi30.files) {
+        final file = File(p.join(dir.path, spec.localName));
+        if (spec.localName == 'tokenizer.json') {
+          final extra = <String, int>{
+            '<pad>': 0,
+            '<s>': 1,
+            '</s>': 2,
+            '<unk>': 3,
+            '\u2581': 4,
+            '韩': 5,
+            '立': 6,
+            '修': 7,
+            '仙': 8,
+            '道': 9,
+            '友': 10,
+            '\u2581hàn': 11,
+            '\u2581lập': 12,
+            '\u2581bước': 13,
+            '\u2581vào': 14,
+            '\u2581修仙': 15,
+            '\u2581韩': 16,
+            '\u2581修': 17,
+            '\u2581道': 18,
+            '走': 19,
+            '进': 20,
+          };
+          for (var i = 21; i < 60000; i++) {
+            extra['t_$i'] = i;
+          }
+          await file.writeAsString(
+            jsonEncode({
+              'model': {'type': 'BPE', 'vocab': extra, 'merges': []},
+            }),
+          );
+        } else {
+          await file.writeAsBytes(Uint8List(spec.minBytes + 8));
+        }
+      }
+
+      final manager = LocalMtManager(baseDirOverride: tmpDir.path);
+      final tokJson = await File(p.join(dir.path, 'tokenizer.json'))
+          .readAsString();
+      final tok = BpeTokenizer.fromHuggingFaceJson(tokJson);
+      final seq1 = tok.encode('韩立走进修仙');
+      final seq2 = tok.encode('道友修仙');
+
+      final backend = _FakeLocalMtBackend(
+        (_) => {
+          // Model dịch 'hàn lập bước vào 修仙' -> thiếu viết hoa Glossary + sót '修仙'.
+          seq1: [11, 12, 13, 14, 15, 2],
+          // Model dịch sót quá nhiều chữ Hán (rơi về rỗng -> fallback toàn bộ bằng Convert).
+          seq2: [2],
+        },
+      );
+
+      final fallback = VietPhraseEngine(
+        DictManager(
+          phienAmOverride: const {
+            '韩': 'hàn',
+            '立': 'lập',
+            '修': 'tu',
+            '仙': 'tiên',
+            '道': 'đạo',
+            '友': 'hữu',
+          },
+          coreOverride: CompactPhraseDict.fromMap({
+            '修仙': 'tu tiên',
+            '道友': 'đạo hữu',
+          }),
+        ),
+      );
+
+      final translator = LocalMtTranslator(manager: manager, backend: backend);
+      final out = await translator.translateChapter(
+        ChapterContent(
+          url: 'https://cn.test/1',
+          title: '第1章',
+          paragraphs: const ['韩立走进修仙', '道友修仙'],
+        ),
+        pack: LocalMtPack.moxhi30,
+        glossary: const [GlossaryEntry(source: '韩立', target: 'Hàn Lập')],
+        fallbackConverter: fallback,
+        beamWidth: 4,
+      );
+
+      expect(backend.lastBeamWidth, 4);
+      expect(out.paragraphs[0], 'Hàn Lập bước vào tu tiên');
+      expect(out.paragraphs[1], 'Đạo hữu tu tiên');
+    });
   });
 }

@@ -7,15 +7,18 @@ import 'package:path/path.dart' as p;
 import '../core/models.dart';
 import 'bpe_tokenizer.dart';
 import 'cjk_utils.dart';
+import 'glossary.dart';
 import 'local_mt_models.dart';
+import 'vietphrase_engine.dart';
 
 /// Lớp trừu tượng giao tiếp bộ suy luận ONNX (có thể mock trong unit test).
 abstract class LocalMtBackend {
   Future<bool> loadModel(Map<String, Object?> args);
   Future<List<List<int>>> translateBatch(
     List<List<int>> sequences,
-    int maxNewTokens,
-  );
+    int maxNewTokens, {
+    int beamWidth = 3,
+  });
   Future<void> unloadModel();
 }
 
@@ -31,11 +34,13 @@ class MethodChannelLocalMtBackend implements LocalMtBackend {
   @override
   Future<List<List<int>>> translateBatch(
     List<List<int>> sequences,
-    int maxNewTokens,
-  ) async {
+    int maxNewTokens, {
+    int beamWidth = 3,
+  }) async {
     final raw = await _channel.invokeMethod<List<dynamic>>('translateBatch', {
       'sequences': sequences,
       'maxNewTokens': maxNewTokens,
+      'beamWidth': beamWidth,
     });
     if (raw == null) return const [];
     return [
@@ -77,6 +82,10 @@ class LocalMtTranslator {
   Future<ChapterContent> translateChapter(
     ChapterContent raw, {
     required LocalMtPack pack,
+    List<GlossaryEntry> glossary = const [],
+    VietPhraseEngine? fallbackConverter,
+    PronounProfile pronounProfile = PronounProfile.classic,
+    int beamWidth = 3,
   }) async {
     final dirPath = await manager.packDirPath(pack);
     if (!await manager.isInstalled(pack)) {
@@ -98,6 +107,17 @@ class LocalMtTranslator {
       'startTokenId': pack.startTokenId,
       'eosTokenId': pack.eosTokenId,
     });
+
+    final storyNames = <String, String>{};
+    final globalNames = <String, String>{};
+    for (final g in glossary) {
+      if (g.source.isEmpty || g.target.isEmpty) continue;
+      if (g.isGlobal) {
+        globalNames[g.source] = g.target;
+      } else {
+        storyNames[g.source] = g.target;
+      }
+    }
 
     // Tách riêng phần tiêu đề chương (`第123章 ...` -> `Chương 123: ...`).
     final normalizedHeading = CjkUtils.normalizeChapterHeading(raw.title);
@@ -137,6 +157,7 @@ class LocalMtTranslator {
       paraRanges.add((start: start, count: chunks.length));
     }
 
+    final safeBeam = beamWidth.clamp(1, 4);
     final translatedChunks = List<String>.filled(allChunks.length, '');
     for (var i = 0; i < allChunks.length; i += _batchChunkSize) {
       final end = (i + _batchChunkSize).clamp(0, allChunks.length);
@@ -147,11 +168,22 @@ class LocalMtTranslator {
         if (s.length > maxSrcLen) maxSrcLen = s.length;
       }
       if (maxSrcLen == 0) continue;
-      final maxNewTokens = (maxSrcLen * 2 + 24).clamp(64, 384);
-      final outIds = await backend.translateBatch(encodedSeqs, maxNewTokens);
+      final maxNewTokens = (maxSrcLen * 2.5 + 32).round().clamp(64, 480);
+      final outIds = await backend.translateBatch(
+        encodedSeqs,
+        maxNewTokens,
+        beamWidth: safeBeam,
+      );
       for (var j = 0; j < batchTexts.length && j < outIds.length; j++) {
         final decoded = tok.tgt.decode(outIds[j]).trim();
-        translatedChunks[i + j] = decoded.isEmpty ? batchTexts[j] : decoded;
+        translatedChunks[i + j] = _postProcessChunk(
+          sourceChunk: batchTexts[j],
+          decoded: decoded,
+          storyNames: storyNames,
+          globalNames: globalNames,
+          fallbackConverter: fallbackConverter,
+          pronounProfile: pronounProfile,
+        );
       }
     }
 
@@ -291,13 +323,148 @@ class LocalMtTranslator {
     return out;
   }
 
+  static const _closingQuotes = <String>{
+    '”',
+    '」',
+    '』',
+    '’',
+    '）',
+    '》',
+    '】',
+    '"',
+  };
+
+  static final _cjkRunRe = RegExp(
+    r'[\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF]+',
+  );
+  static final _dupCommaRe = RegExp(r',\s*,+');
+  static final _dupDotRe = RegExp(r'(?<!\.)\.\.(?!\.)');
+  static final _multiSpaceRe = RegExp(r' {2,}');
+
+  static String _postProcessChunk({
+    required String sourceChunk,
+    required String decoded,
+    required Map<String, String> storyNames,
+    required Map<String, String> globalNames,
+    required VietPhraseEngine? fallbackConverter,
+    required PronounProfile pronounProfile,
+  }) {
+    var result = decoded.trim();
+    final srcCjk = CjkUtils.stats(sourceChunk).cjk;
+
+    // A. Vá nếu đầu ra rỗng hoặc sót >= 1/2 chữ Hán bằng Convert offline.
+    if (fallbackConverter != null) {
+      final remCjk = CjkUtils.stats(result).cjk;
+      if (result.isEmpty || (srcCjk >= 4 && remCjk * 2 >= srcCjk)) {
+        result = fallbackConverter.convertText(
+          sourceChunk,
+          storyNames: storyNames,
+          globalNames: globalNames,
+          pronounProfile: pronounProfile,
+          capitalize: false,
+        );
+      } else if (remCjk > 0) {
+        result = result.replaceAllMapped(
+          _cjkRunRe,
+          (m) => fallbackConverter.convertText(
+            m[0]!,
+            storyNames: storyNames,
+            globalNames: globalNames,
+            pronounProfile: pronounProfile,
+            capitalize: false,
+          ),
+        );
+      }
+    } else if (result.isEmpty) {
+      result = sourceChunk;
+    }
+
+    // B. Chuẩn hoá tên riêng / thuật ngữ trong Glossary (ưu tiên truyện > toàn cục, dài trước).
+    final entries = <MapEntry<String, String>>[];
+    final seen = <String>{};
+    void collect(Map<String, String> map) {
+      for (final e in map.entries) {
+        if (e.key.isEmpty || e.value.isEmpty) continue;
+        if (!sourceChunk.contains(e.key)) continue;
+        if (seen.add(e.key)) entries.add(e);
+      }
+    }
+
+    collect(storyNames);
+    collect(globalNames);
+    entries.sort((a, b) => b.key.runes.length.compareTo(a.key.runes.length));
+
+    if (entries.isNotEmpty) {
+      final placeholders = <String, String>{};
+      for (var idx = 0; idx < entries.length; idx++) {
+        final src = entries[idx].key;
+        final dst = entries[idx].value;
+        final token = '\uE000$idx\uE001';
+        var changed = false;
+
+        if (result.contains(src)) {
+          result = result.replaceAll(src, token);
+          changed = true;
+        }
+        if (fallbackConverter != null && src.runes.length >= 2) {
+          final hv = _hanVietLower(src, fallbackConverter);
+          if (hv != null && hv.isNotEmpty) {
+            final hvRe = RegExp(
+              '(?<![\\p{L}\\p{N}])${RegExp.escape(hv)}(?![\\p{L}\\p{N}])',
+              caseSensitive: false,
+              unicode: true,
+            );
+            if (hvRe.hasMatch(result)) {
+              result = result.replaceAll(hvRe, token);
+              changed = true;
+            }
+          }
+        }
+        if (changed) {
+          placeholders[token] = dst;
+        }
+      }
+      placeholders.forEach((token, dst) {
+        result = result.replaceAll(token, dst);
+      });
+    }
+
+    // C. Dọn dấu câu và khoảng trắng lặp bất thường.
+    result = result
+        .replaceAll(_dupCommaRe, ',')
+        .replaceAll(_dupDotRe, '.')
+        .replaceAll(_multiSpaceRe, ' ')
+        .trim();
+    return result;
+  }
+
+  static String? _hanVietLower(String chinese, VietPhraseEngine engine) {
+    final parts = <String>[];
+    for (final r in chinese.runes) {
+      if (!CjkUtils.isCjkRune(r)) return null;
+      final hv = engine.dict.phienAm[String.fromCharCode(r)];
+      if (hv == null || hv.isEmpty) return null;
+      parts.add(hv.toLowerCase());
+    }
+    return parts.join(' ');
+  }
+
   static List<String> _splitByStops(String text, Set<String> stops) {
     final out = <String>[];
     final cur = StringBuffer();
-    for (final r in text.runes) {
-      final ch = String.fromCharCode(r);
+    final runes = text.runes.toList(growable: false);
+    var i = 0;
+    while (i < runes.length) {
+      final ch = String.fromCharCode(runes[i]);
       cur.write(ch);
+      i++;
       if (stops.contains(ch)) {
+        // Giữ dấu đóng ngoặc kép/đơn đi cùng câu kết thúc, tránh tách rời sang chunk sau.
+        while (i < runes.length &&
+            _closingQuotes.contains(String.fromCharCode(runes[i]))) {
+          cur.write(String.fromCharCode(runes[i]));
+          i++;
+        }
         final s = cur.toString().trim();
         if (s.isNotEmpty) out.add(s);
         cur.clear();

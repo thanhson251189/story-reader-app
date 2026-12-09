@@ -6,6 +6,7 @@ import 'package:http/testing.dart';
 import 'package:story_reader/core/models.dart';
 import 'package:story_reader/translate/ai_translator.dart';
 import 'package:story_reader/translate/glossary.dart';
+import 'package:story_reader/translate/vietphrase_engine.dart';
 
 void main() {
   test('Gemini request dùng header x-goog-api-key, không lộ key ở URL, chèn đúng Glossary', () async {
@@ -194,6 +195,153 @@ void main() {
       expect(extracted.first.source, '韩立');
       expect(extracted.first.target, 'Hàn Lập');
       expect(extracted.first.storyUrl, 'https://cn.test');
+    },
+  );
+
+  test('truyền ngữ cảnh giữa các batch, prevChapterContext và PronounProfile', () async {
+    final capturedPrompts = <String>[];
+    var callIdx = 0;
+    final client = MockClient((req) async {
+      final body = jsonDecode(req.body) as Map<String, dynamic>;
+      final sys =
+          ((body['system_instruction'] as Map)['parts'] as List).first['text']
+              as String;
+      final usr =
+          (((body['contents'] as List).first as Map)['parts'] as List)
+                  .first['text']
+              as String;
+      capturedPrompts.add('$sys\n---\n$usr');
+      callIdx++;
+      final text = callIdx == 1
+          ? '<<<TITLE>>> Chương 2: Hành trình\n<<<P0>>> Hàn Lập bước ra khỏi sơn động.'
+          : '<<<CONTEXT_ONLY_DO_NOT_TRANSLATE>>>\nlặp lại\n<<<END_CONTEXT>>>\n<<<P1>>> Hắn ngẩng đầu nhìn trời.';
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {'text': text},
+                  ],
+                },
+              },
+            ],
+          }),
+        ),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    });
+
+    final translator = AiTranslator(client: client);
+    final longP0 = List.filled(2500, '韩').join();
+    final longP1 = List.filled(2500, '立').join();
+    final out = await translator.translateChapter(
+      ChapterContent(
+        url: 'https://cn.test/2',
+        title: '第2章',
+        paragraphs: [longP0, longP1],
+      ),
+      config: const AiConfig(
+        provider: AiProvider.gemini,
+        apiKey: 'KEY',
+        model: 'gemini-2.5-flash',
+      ),
+      pronounProfile: PronounProfile.modern,
+      prevChapterContext: 'Trước đó, Hàn Lập đã rời khỏi Thanh Vân Tông.',
+    );
+
+    expect(capturedPrompts.length, 2);
+    expect(capturedPrompts[0], contains('tôi / bạn / cậu'));
+    expect(capturedPrompts[0], contains('<<<CONTEXT_ONLY_DO_NOT_TRANSLATE>>>'));
+    expect(capturedPrompts[0], contains('rời khỏi Thanh Vân Tông'));
+    expect(capturedPrompts[1], contains('Hàn Lập bước ra khỏi sơn động.'));
+    expect(out.paragraphs[0], 'Hàn Lập bước ra khỏi sơn động.');
+    expect(out.paragraphs[1], 'Hắn ngẩng đầu nhìn trời.');
+  });
+
+  test(
+    'tự động retry đoạn sót chữ Hán và ném lỗi nếu >50% đoạn vẫn lỗi sau retry',
+    () async {
+      // Trường hợp 1: retry vá thành công đoạn P1 bị sót chữ Hán.
+      var reqCount = 0;
+      final retryOkClient = MockClient((req) async {
+        reqCount++;
+        final reply = reqCount == 1
+            ? '<<<TITLE>>> Chương 1\n<<<P0>>> Đoạn một hoàn chỉnh.\n<<<P1>>> 韩立继续修炼'
+            : '<<<P1>>> Hàn Lập tiếp tục tu luyện.';
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'choices': [
+                {
+                  'message': {'content': reply},
+                },
+              ],
+            }),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final trOk = AiTranslator(client: retryOkClient);
+      final okOut = await trOk.translateChapter(
+        ChapterContent(
+          url: 'https://cn.test/1',
+          title: '第1章',
+          paragraphs: const ['第一段。', '韩立继续修炼。'],
+        ),
+        config: const AiConfig(
+          provider: AiProvider.deepseek,
+          apiKey: 'KEY',
+          model: 'deepseek-chat',
+        ),
+      );
+      expect(reqCount, 2);
+      expect(okOut.paragraphs[1], 'Hàn Lập tiếp tục tu luyện.');
+
+      // Trường hợp 2: >50% đoạn vẫn sót chữ Hán sau retry -> ném TranslationException.
+      final failClient = MockClient((req) async {
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'choices': [
+                {
+                  'message': {
+                    'content':
+                        '<<<TITLE>>> Chương 1\n'
+                        '<<<P0>>> Đoạn một.\n'
+                        '<<<P1>>> 韩立不说话\n'
+                        '<<<P2>>> 青云宗弟子\n'
+                        '<<<P3>>> 天地灵气浓郁',
+                  },
+                },
+              ],
+            }),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final trFail = AiTranslator(client: failClient);
+      await expectLater(
+        () => trFail.translateChapter(
+          ChapterContent(
+            url: 'https://cn.test/1',
+            title: '第1章',
+            paragraphs: const ['第一段。', '第二段。', '第三段。', '第四段。'],
+          ),
+          config: const AiConfig(
+            provider: AiProvider.deepseek,
+            apiKey: 'KEY',
+            model: 'deepseek-chat',
+          ),
+        ),
+        throwsA(isA<TranslationException>()),
+      );
     },
   );
 }

@@ -382,6 +382,10 @@ class _StubLocalMtTranslator extends LocalMtTranslator {
   Future<ChapterContent> translateChapter(
     ChapterContent raw, {
     required LocalMtPack pack,
+    List<GlossaryEntry> glossary = const [],
+    VietPhraseEngine? fallbackConverter,
+    PronounProfile pronounProfile = PronounProfile.classic,
+    int beamWidth = 3,
   }) async {
     calls++;
     return ChapterContent(

@@ -35,6 +35,7 @@ class _TranslationSettingsScreenState
   bool _filterParticles = true;
   PronounProfile _pronounProfile = PronounProfile.classic;
   LocalMtModelId _localMtModel = LocalMtModelId.moxhi30;
+  int _localMtBeamWidth = TranslationService.defaultLocalMtBeamWidth;
   int _translateAheadCount = TranslationService.defaultTranslateAhead;
 
   final Map<LocalMtModelId, bool> _localMtInstalled = {};
@@ -98,6 +99,7 @@ class _TranslationSettingsScreenState
       _filterParticles = s.filterParticles;
       _pronounProfile = s.pronounProfile;
       _localMtModel = s.localMtModel;
+      _localMtBeamWidth = s.localMtBeamWidth;
       _translateAheadCount = s.translateAheadCount;
       _localMtInstalled
         ..clear()
@@ -588,6 +590,49 @@ class _TranslationSettingsScreenState
                             ),
                           ),
                         ),
+                      const Divider(height: 1),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Chất lượng dịch AI trên máy',
+                              style: theme.textTheme.bodyMedium,
+                            ),
+                            const SizedBox(height: 8),
+                            SizedBox(
+                              width: double.infinity,
+                              child: SegmentedButton<int>(
+                                segments: const [
+                                  ButtonSegment(
+                                    value: 3,
+                                    label: Text('Chuẩn xác (Beam)'),
+                                  ),
+                                  ButtonSegment(
+                                    value: 1,
+                                    label: Text('Nhanh (Tiết kiệm pin)'),
+                                  ),
+                                ],
+                                selected: {_localMtBeamWidth == 1 ? 1 : 3},
+                                onSelectionChanged: (s) async {
+                                  final val = s.first;
+                                  setState(() => _localMtBeamWidth = val);
+                                  await db.setSetting(
+                                    TranslationService.keyLocalMtBeamWidth,
+                                    '$val',
+                                  );
+                                },
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Beam Search giúp câu dịch tự nhiên, tránh lặp từ và đúng ngữ pháp hơn.',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
                 ),

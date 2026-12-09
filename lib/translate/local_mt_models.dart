@@ -4,7 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-enum LocalMtModelId { moxhi30, hachimi60qt }
+enum LocalMtModelId { moxhi30, hachimi60qt, hachimi60qtFp16 }
 
 class LocalMtFileSpec {
   final String remoteUrl;
@@ -60,17 +60,20 @@ class LocalMtPack {
 
   static LocalMtModelId parseId(String? raw) => switch (raw) {
     'hachimi60qt' => LocalMtModelId.hachimi60qt,
+    'hachimi60qt_fp16' => LocalMtModelId.hachimi60qtFp16,
     _ => LocalMtModelId.moxhi30,
   };
 
   static String idKey(LocalMtModelId id) => switch (id) {
     LocalMtModelId.moxhi30 => 'moxhi30',
     LocalMtModelId.hachimi60qt => 'hachimi60qt',
+    LocalMtModelId.hachimi60qtFp16 => 'hachimi60qt_fp16',
   };
 
   static LocalMtPack byId(LocalMtModelId id) => switch (id) {
     LocalMtModelId.moxhi30 => moxhi30,
     LocalMtModelId.hachimi60qt => hachimi60qt,
+    LocalMtModelId.hachimi60qtFp16 => hachimi60qtFp16,
   };
 
   static LocalMtPack byIdKey(String? key) => byId(parseId(key));
@@ -178,7 +181,68 @@ class LocalMtPack {
     ],
   );
 
-  static const all = [moxhi30, hachimi60qt];
+  static const hachimi60qtFp16 = LocalMtPack(
+    modelId: LocalMtModelId.hachimi60qtFp16,
+    id: 'hachimi60qt_fp16',
+    title: 'HachimiMT-60-QT FP16 (Chuẩn xác nhất)',
+    shortName: 'HachimiMT-60-QT FP16',
+    description: 'Độ chính xác 100% không nén (FP16), xưng hô và ngữ pháp tự nhiên nhất (cần máy RAM ≥ 4GB)',
+    attribution: 'ngocdang83 & DungxND · CC-BY-4.0',
+    sizeLabel: '~204 MB',
+    layout: 'split',
+    encoderFile: 'encoder_model.onnx',
+    decoderFile: 'decoder_model.onnx',
+    decoderPastFile: 'decoder_with_past_model.onnx',
+    decoderLayers: 2,
+    numHeads: 8,
+    headDim: 72,
+    startTokenId: 0,
+    eosTokenId: 2,
+    files: [
+      LocalMtFileSpec(
+        remoteUrl: 'https://huggingface.co/DungxND/HachimiMT-60-QT-ONNX/resolve/main/fp16/config.json',
+        localName: 'config.json',
+        minBytes: 200,
+      ),
+      LocalMtFileSpec(
+        remoteUrl: 'https://huggingface.co/DungxND/HachimiMT-60-QT-ONNX/resolve/main/fp16/onnx_meta.json',
+        localName: 'onnx_meta.json',
+        minBytes: 200,
+      ),
+      LocalMtFileSpec(
+        remoteUrl: 'https://huggingface.co/DungxND/HachimiMT-60-QT-ONNX/resolve/main/fp16/trim_meta.json',
+        localName: 'trim_meta.json',
+        minBytes: 10000,
+      ),
+      LocalMtFileSpec(
+        remoteUrl: 'https://huggingface.co/DungxND/HachimiMT-60-QT-ONNX/resolve/main/fp16/source.spm',
+        localName: 'source.spm',
+        minBytes: 200000,
+      ),
+      LocalMtFileSpec(
+        remoteUrl: 'https://huggingface.co/DungxND/HachimiMT-60-QT-ONNX/resolve/main/fp16/target.spm',
+        localName: 'target.spm',
+        minBytes: 200000,
+      ),
+      LocalMtFileSpec(
+        remoteUrl: 'https://huggingface.co/DungxND/HachimiMT-60-QT-ONNX/resolve/main/fp16/encoder_model.onnx',
+        localName: 'encoder_model.onnx',
+        minBytes: 50000000,
+      ),
+      LocalMtFileSpec(
+        remoteUrl: 'https://huggingface.co/DungxND/HachimiMT-60-QT-ONNX/resolve/main/fp16/decoder_model.onnx',
+        localName: 'decoder_model.onnx',
+        minBytes: 30000000,
+      ),
+      LocalMtFileSpec(
+        remoteUrl: 'https://huggingface.co/DungxND/HachimiMT-60-QT-ONNX/resolve/main/fp16/decoder_with_past_model.onnx',
+        localName: 'decoder_with_past_model.onnx',
+        minBytes: 30000000,
+      ),
+    ],
+  );
+
+  static const all = [moxhi30, hachimi60qt, hachimi60qtFp16];
 }
 
 /// Quản lý tải, kiểm tra và xoá các gói mô hình AI Dịch Offline trên thiết bị.
