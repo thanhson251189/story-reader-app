@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:story_reader/translate/compact_phrase_dict.dart';
 import 'package:story_reader/translate/dict_manager.dart';
@@ -146,5 +150,217 @@ void main() {
       // `A 的 B` vẫn đảo ngữ bình thường.
       expect(eng.convertText('韩立的飞剑'), 'Phi kiếm của Hàn Lập');
     });
+
+    test(
+      'decodeTextBytes & import hỗ trợ UTF-16 LE/BE BOM và UTF-8 BOM',
+      () async {
+        Uint16List utf16Units(String s) => Uint16List.fromList(s.codeUnits);
+
+        Uint8List encodeUtf16LeBom(String s) {
+          final units = utf16Units(s);
+          final out = Uint8List(2 + units.length * 2);
+          out[0] = 0xFF;
+          out[1] = 0xFE;
+          for (var i = 0; i < units.length; i++) {
+            out[2 + i * 2] = units[i] & 0xFF;
+            out[2 + i * 2 + 1] = (units[i] >> 8) & 0xFF;
+          }
+          return out;
+        }
+
+        Uint8List encodeUtf16BeBom(String s) {
+          final units = utf16Units(s);
+          final out = Uint8List(2 + units.length * 2);
+          out[0] = 0xFE;
+          out[1] = 0xFF;
+          for (var i = 0; i < units.length; i++) {
+            out[2 + i * 2] = (units[i] >> 8) & 0xFF;
+            out[2 + i * 2 + 1] = units[i] & 0xFF;
+          }
+          return out;
+        }
+
+        final tmpDir = Directory.systemTemp.createTempSync('qt_utf16_test_');
+        addTearDown(() {
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+
+        const sample = '飞剑=phi kiếm\n到达=đến nơi\n';
+        expect(
+          CompactPhraseDict.decodeTextBytes(encodeUtf16LeBom(sample)),
+          sample,
+        );
+        expect(
+          CompactPhraseDict.decodeTextBytes(encodeUtf16BeBom(sample)),
+          sample,
+        );
+        final utf8Bom = Uint8List.fromList([
+          0xEF,
+          0xBB,
+          0xBF,
+          ...utf8.encode(sample),
+        ]);
+        expect(CompactPhraseDict.decodeTextBytes(utf8Bom), sample);
+
+        final vpSrc = File('${tmpDir.path}/vp_utf16le.txt');
+        final vpOut = File('${tmpDir.path}/vp.sorted');
+        vpSrc.writeAsBytesSync(encodeUtf16LeBom(sample));
+        final count = await CompactPhraseDict.compileToSortedFile(
+          vpSrc.path,
+          vpOut.path,
+        );
+        expect(count, 2);
+        final loaded = await CompactPhraseDict.loadFromSortedFile(vpOut.path);
+        expect(loaded.lookup('飞剑'), 'phi kiếm');
+        expect(loaded.lookup('到达'), 'đến nơi');
+
+        final dm = DictManager(baseDirOverride: tmpDir.path);
+        final lnSrc = File('${tmpDir.path}/luat_nhan_utf16.txt');
+        lnSrc.writeAsBytesSync(encodeUtf16LeBom('在{0}面前=trước mặt {0}\n'));
+        expect(await dm.importLuatNhanFile(lnSrc.path), 1);
+
+        final paSrc = File('${tmpDir.path}/phien_am_utf16.txt');
+        paSrc.writeAsBytesSync(encodeUtf16LeBom('飞=phi\n剑=kiếm\n'));
+        expect(await dm.importPhienAmFile(paSrc.path), 2);
+        expect(dm.phienAm['飞'], 'phi');
+      },
+    );
+
+    test('PronounProfile (Cổ trang / Hiện đại / Tắt)', () {
+      final dm = DictManager(
+        phienAmOverride: const {
+          '他': 'tha',
+          '你': 'nhĩ',
+          '这': 'giá',
+          '很': 'ngận',
+          '收': 'thâu',
+          '门': 'môn',
+          '祭': 'tế',
+          '出': 'xuất',
+          '飞': 'phi',
+          '剑': 'kiếm',
+        },
+        pronounsOverride: CompactPhraseDict.fromText('你=ngươi\n他=hắn\n这=này\n'),
+        communityNamesOverride: CompactPhraseDict.fromText(
+          '青云宗=Thanh Vân Tông\n',
+        ),
+        vietPhraseOverride: CompactPhraseDict.fromText(
+          '手机=di động\n'
+          '事情=sự tình\n'
+          '紧张=khẩn trương\n'
+          '很=rất\n'
+          '起来=lại\n'
+          '祭出=tế ra\n'
+          '飞剑=phi kiếm\n',
+        ),
+      );
+      final eng = VietPhraseEngine(dm);
+
+      final classicUrban = eng.convertText(
+        '你把手机收起来，这事情很紧张',
+        pronounProfile: PronounProfile.classic,
+      );
+      expect(classicUrban, contains('Ngươi'));
+      expect(classicUrban, contains('di động'));
+      expect(classicUrban, contains('sự tình'));
+      expect(classicUrban, contains('khẩn trương'));
+
+      final modernUrban = eng.convertText(
+        '你把手机收起来，这事情很紧张',
+        pronounProfile: PronounProfile.modern,
+      );
+      expect(modernUrban, startsWith('Bạn '));
+      expect(modernUrban, contains('điện thoại'));
+      expect(modernUrban, contains('chuyện'));
+      expect(modernUrban, contains('lo lắng'));
+
+      // Tắt xưng hô: không dùng Pronouns nhưng vẫn giữ Names cộng đồng.
+      final offOut = eng.convertText(
+        '他青云宗',
+        pronounProfile: PronounProfile.off,
+      );
+      expect(offOut, 'Tha Thanh Vân Tông');
+
+      expect(
+        eng.convertText('他祭出飞剑', pronounProfile: PronounProfile.classic),
+        'Hắn tế ra phi kiếm',
+      );
+      expect(
+        eng.convertText('他祭出飞剑', pronounProfile: PronounProfile.modern),
+        'Anh ấy tế ra phi kiếm',
+      );
+    });
+
+    test(
+      'Ngữ pháp cấu trúc (liên từ, 把, 比, 的 mở rộng) và giữ nguyên từ ghép',
+      () {
+        final eng = VietPhraseEngine(
+          DictManager(
+            phienAmOverride: const {
+              '我': 'ngã',
+              '他': 'tha',
+              '不': 'bất',
+              '强': 'mạnh',
+              '走': 'đi',
+              '看': 'nhìn',
+              '去': 'đi',
+              '门': 'cửa',
+              '收': 'thu',
+            },
+            pronounsOverride: CompactPhraseDict.fromText('我=ta\n他=hắn\n'),
+            vietPhraseOverride: CompactPhraseDict.fromText(
+              '走=đi\n'
+              '看=nhìn\n'
+              '很强=rất mạnh\n'
+              '不怕=không sợ\n'
+              '如此=như thế\n'
+              '下雨=trời mưa\n'
+              '不去=không đi\n'
+              '飞剑=phi kiếm\n'
+              '祭出=tế ra\n'
+              '起来=lại\n'
+              '关上=đóng lại\n'
+              '把握=nắm bắt\n'
+              '机会=cơ hội\n'
+              '非常=vô cùng\n'
+              '强大=cường đại\n'
+              '之前=trước đây\n'
+              '厉害=lợi hại\n'
+              '比赛=trận đấu\n'
+              '开始=bắt đầu\n'
+              '剑法=kiếm pháp\n'
+              '韩立=Hàn Lập\n',
+            ),
+          ),
+        );
+
+        expect(eng.convertText('一边走一边看'), 'Vừa đi vừa nhìn');
+        expect(
+          eng.convertText('虽然他很强，但是我不怕'),
+          'Tuy hắn rất mạnh, nhưng ta không sợ',
+        );
+        expect(
+          eng.convertText('不仅如此，而且很强'),
+          'Không chỉ như thế, mà còn rất mạnh',
+        );
+        expect(eng.convertText('因为下雨，所以不去'), 'Vì trời mưa, cho nên không đi');
+
+        expect(eng.convertText('把飞剑祭出'), 'Tế ra phi kiếm');
+        expect(
+          eng.convertText('把手机收起来', pronounProfile: PronounProfile.modern),
+          'Thu lại điện thoại',
+        );
+        expect(eng.convertText('把门关上'), 'Đóng lại cửa');
+        expect(eng.convertText('把握机会'), 'Nắm bắt cơ hội');
+
+        expect(eng.convertText('比韩立强大得多'), 'Cường đại hơn Hàn Lập nhiều');
+        expect(eng.convertText('比之前厉害'), 'Lợi hại hơn trước đây');
+        expect(eng.convertText('比他更强'), 'Càng mạnh hơn hắn');
+        expect(eng.convertText('比赛开始'), 'Trận đấu bắt đầu');
+
+        expect(eng.convertText('非常强大的剑法'), 'Kiếm pháp vô cùng cường đại');
+        expect(eng.convertText('韩立的飞剑'), 'Phi kiếm của Hàn Lập');
+      },
+    );
   });
 }

@@ -37,8 +37,9 @@ class DictStatus {
 /// Hán-Việt, Đại từ (Pronouns), Luật Nhân, Tiên hiệp core, VietPhrase và Names cộng đồng.
 class DictManager {
   static const vietPhraseUrls = [
-    'https://raw.githubusercontent.com/duongden/script-vietphrase-translator/main/Vietphrase.txt',
+    'https://raw.githubusercontent.com/truyencuatui/VietPhrase/master/VietPhrase.txt',
     'https://raw.githubusercontent.com/rfcclub/VietphraseHTML/master/VietphraseMixHTML/data/VietPhrase.txt',
+    'https://raw.githubusercontent.com/duongden/script-vietphrase-translator/main/Vietphrase.txt',
   ];
   static const luatNhanUrls = [
     'https://raw.githubusercontent.com/truyencuatui/VietPhrase/master/LuatNhan.txt',
@@ -404,7 +405,8 @@ class DictManager {
   }
 
   Future<int> importPhienAmFile(String inputPath) async {
-    final raw = await File(inputPath).readAsString();
+    final bytes = await File(inputPath).readAsBytes();
+    final raw = CompactPhraseDict.decodeTextBytes(bytes);
     final parsed = _parseKeyValMap(raw);
     if (parsed.isEmpty) throw const FormatException('File phiên âm trống');
     final dst = File(await _customPhienAmPath());
@@ -415,7 +417,8 @@ class DictManager {
   }
 
   Future<int> importLuatNhanFile(String inputPath) async {
-    final raw = await File(inputPath).readAsString();
+    final bytes = await File(inputPath).readAsBytes();
+    final raw = CompactPhraseDict.decodeTextBytes(bytes);
     final engine = LuatNhanEngine.parse(raw);
     if (engine.ruleCount == 0) {
       throw const FormatException('Không đọc được mẫu Luật Nhân nào');
@@ -450,7 +453,7 @@ class DictManager {
       final k = t.substring(0, eq).trim();
       var v = t.substring(eq + 1).trim();
       if (k.isEmpty || v.isEmpty) continue;
-      final slash = v.indexOf('/');
+      final slash = v.indexOf(RegExp(r'[/¦]'));
       if (slash > 0) v = v.substring(0, slash).trim();
       if (v.isNotEmpty) out[k] = v;
     }

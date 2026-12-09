@@ -241,6 +241,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   String? _aiModel;
   bool _aiTranslating = false;
   ChapterContent? _pendingAiUpgrade;
+  String? _pendingAiEngine;
   bool _bilingual = false;
   bool _isChineseSource = false;
   // Text đang bôi đen (onSelectionChanged của SelectionArea báo về). Menu
@@ -1119,15 +1120,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     final svc = ref.read(translationServiceProvider);
     final db = ref.read(appDbProvider);
     try {
-      final aiRaw = await svc.translateWithAi(
+      final res = await svc.translateWithPreferredAi(
         cc,
         storyUrl: storyUrl,
         force: force,
       );
+      final aiRaw = res.chapter;
       if (!mounted || loadGen != _loadGen) return;
       final aiShown = await db.fixWords(aiRaw, storyUrl: storyUrl);
-      if (!mounted || loadGen != _loadGen) return;
-      final s = await svc.loadSettings();
       if (!mounted || loadGen != _loadGen) return;
       final canSwapImmediately =
           force ||
@@ -1138,16 +1138,18 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         if (canSwapImmediately) {
           _content = aiShown;
           _contentRaw = aiRaw;
-          _translateEngine = 'ai';
-          _aiModel = s.aiConfig.model;
+          _translateEngine = res.engine;
+          _aiModel = res.model;
           _pendingAiUpgrade = null;
+          _pendingAiEngine = null;
           _paraKeys = List.generate(
             aiShown.paragraphs.length,
             (_) => GlobalKey(),
           );
         } else {
           _pendingAiUpgrade = aiRaw;
-          _aiModel = s.aiConfig.model;
+          _pendingAiEngine = res.engine;
+          _aiModel = res.model;
         }
       });
     } catch (e) {
@@ -1170,8 +1172,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     setState(() {
       _content = shown;
       _contentRaw = raw;
-      _translateEngine = 'ai';
+      _translateEngine = _pendingAiEngine ?? 'ai';
       _pendingAiUpgrade = null;
+      _pendingAiEngine = null;
       _paraKeys = List.generate(shown.paragraphs.length, (_) => GlobalKey());
     });
   }
@@ -1181,7 +1184,6 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     if (orig == null) return;
     final loadGen = _loadGen;
     final storyUrl = _storyUrlOf(orig.url);
-    final svc = ref.read(translationServiceProvider);
     _bilingual =
         (await ref
                 .read(appDbProvider)
@@ -1197,13 +1199,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       _aiModel = tr.aiModel;
       _aiTranslating = tr.aiPending;
       _pendingAiUpgrade = null;
+      _pendingAiEngine = null;
       _paraKeys = List.generate(tr.shown.paragraphs.length, (_) => GlobalKey());
     });
     if (tr.aiPending) {
       unawaited(_runBackgroundAi(orig, storyUrl, loadGen));
     }
-    // Tránh unused warning nếu svc không gọi thêm.
-    svc.hashCode;
+    if (orig.nextUrl != null) {
+      unawaited(ref.read(chapterPrefetcherProvider).prefetch(orig.nextUrl));
+    }
   }
 
   Future<void> _openTranslateSheet() async {
@@ -1220,6 +1224,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       engineUsed: _translateEngine,
       aiModel: _aiModel,
       bilingual: _bilingual,
+      currentChapterUrl: c.url,
     );
     if (!mounted || action == null) return;
     switch (action) {

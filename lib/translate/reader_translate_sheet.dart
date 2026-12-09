@@ -7,11 +7,14 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/errors.dart';
 import '../core/models.dart';
 import '../core/providers.dart';
+import 'batch_story_translator.dart';
 import 'cjk_utils.dart';
 import 'glossary.dart';
 import 'glossary_screen.dart';
+import 'local_mt_models.dart';
 import 'translation_settings_screen.dart';
 import 'translation_service.dart';
+import 'vietphrase_engine.dart';
 
 enum ReaderTranslateAction { reloadTranslation, retranslateAi, toggleBilingual }
 
@@ -25,26 +28,40 @@ Future<ReaderTranslateAction?> showReaderTranslateSheet(
   required String engineUsed,
   required String? aiModel,
   required bool bilingual,
+  String? currentChapterUrl,
 }) async {
   final svc = ref.read(translationServiceProvider);
   final db = ref.read(appDbProvider);
   var override = await svc.getStoryModeOverride(storyUrl);
-  final settings = await svc.loadSettings();
+  final pronounOverride = await svc.getStoryPronounOverride(storyUrl);
+  var settings = await svc.loadSettings();
+  var installedPack = await svc.resolveInstalledLocalPack(settings);
   var bilingualState = bilingual;
+  var translateAhead = settings.translateAheadCount;
   var extracting = false;
+  var needsReload = false;
 
   if (!context.mounted) return null;
 
-  return showModalBottomSheet<ReaderTranslateAction>(
+  final res = await showModalBottomSheet<ReaderTranslateAction>(
     context: context,
     isScrollControlled: true,
     builder: (_) => StatefulBuilder(
       builder: (ctx, setSheet) {
+        final hasPreferredAi =
+            settings.aiConfig.hasKey || installedPack != null;
         final engineLabel = switch (engineUsed) {
-          'ai' => 'Bản dịch AI${aiModel == null ? '' : ' ($aiModel)'}',
+          'ai' => 'Bản dịch AI Cloud${aiModel == null ? '' : ' ($aiModel)'}',
+          'local_mt' =>
+            'Bản dịch AI Offline (${LocalMtPack.byIdKey(aiModel).shortName})',
           'convert' => 'Bản Convert Offline',
           _ => 'Bản gốc (không dịch)',
         };
+        final activeAiSubtitle = settings.aiConfig.hasKey
+            ? 'Bằng AI Cloud (${settings.aiConfig.model})'
+            : (installedPack != null
+                  ? 'Bằng AI Offline (${installedPack!.shortName})'
+                  : 'Chưa nhập API Key Cloud hoặc tải model AI Offline');
         return SafeArea(
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
@@ -100,6 +117,104 @@ Future<ReaderTranslateAction?> showReaderTranslateSheet(
                       ),
                   ],
                 ),
+                const SizedBox(height: 12),
+                Text(
+                  'Xưng hô Convert (truyện này)',
+                  style: Theme.of(ctx).textTheme.labelLarge,
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('Mặc định'),
+                      selected: pronounOverride == null,
+                      onSelected: (_) async {
+                        await svc.setStoryPronounOverride(storyUrl, null);
+                        if (ctx.mounted) {
+                          Navigator.pop(
+                            ctx,
+                            ReaderTranslateAction.reloadTranslation,
+                          );
+                        }
+                      },
+                    ),
+                    ChoiceChip(
+                      label: const Text('Cổ trang'),
+                      selected: pronounOverride == PronounProfile.classic,
+                      onSelected: (_) async {
+                        await svc.setStoryPronounOverride(
+                          storyUrl,
+                          PronounProfile.classic,
+                        );
+                        if (ctx.mounted) {
+                          Navigator.pop(
+                            ctx,
+                            ReaderTranslateAction.reloadTranslation,
+                          );
+                        }
+                      },
+                    ),
+                    ChoiceChip(
+                      label: const Text('Hiện đại'),
+                      selected: pronounOverride == PronounProfile.modern,
+                      onSelected: (_) async {
+                        await svc.setStoryPronounOverride(
+                          storyUrl,
+                          PronounProfile.modern,
+                        );
+                        if (ctx.mounted) {
+                          Navigator.pop(
+                            ctx,
+                            ReaderTranslateAction.reloadTranslation,
+                          );
+                        }
+                      },
+                    ),
+                    ChoiceChip(
+                      label: const Text('Tắt'),
+                      selected: pronounOverride == PronounProfile.off,
+                      onSelected: (_) async {
+                        await svc.setStoryPronounOverride(
+                          storyUrl,
+                          PronounProfile.off,
+                        );
+                        if (ctx.mounted) {
+                          Navigator.pop(
+                            ctx,
+                            ReaderTranslateAction.reloadTranslation,
+                          );
+                        }
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Tự động dịch trước (chương kế tiếp)',
+                  style: Theme.of(ctx).textTheme.labelLarge,
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final n in const [0, 1, 3, 5, 10])
+                      ChoiceChip(
+                        label: Text(n == 0 ? 'Tắt' : '$n ch.'),
+                        selected: translateAhead == n,
+                        onSelected: (_) async {
+                          setSheet(() => translateAhead = n);
+                          needsReload = true;
+                          await db.setSetting(
+                            TranslationService.keyTranslateAheadCount,
+                            '$n',
+                          );
+                        },
+                      ),
+                  ],
+                ),
                 const SizedBox(height: 8),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
@@ -123,19 +238,38 @@ Future<ReaderTranslateAction?> showReaderTranslateSheet(
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.auto_awesome),
-                  title: const Text('Dịch lại chương bằng AI'),
-                  subtitle: Text(
-                    settings.aiConfig.hasKey
-                        ? 'Dùng khi vừa cập nhật tên riêng hoặc muốn dịch mượt lại'
-                        : 'Chưa nhập API Key trong Cài đặt dịch',
-                  ),
-                  onTap: !settings.aiConfig.hasKey
+                  title: const Text('Dịch lại chương đang đọc'),
+                  subtitle: Text(activeAiSubtitle),
+                  onTap: !hasPreferredAi
                       ? null
                       : () => Navigator.pop(
                           ctx,
                           ReaderTranslateAction.retranslateAi,
                         ),
                 ),
+                if (originalChinese != null)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.playlist_play_outlined),
+                    title: const Text('Dịch hàng loạt truyện này'),
+                    subtitle: Text(
+                      hasPreferredAi
+                          ? 'Dịch trước 5, 10, 20 chương kế tiếp hoặc toàn bộ truyện'
+                          : 'Cần tải gói AI Offline hoặc nhập API Key Cloud',
+                    ),
+                    onTap: !hasPreferredAi
+                        ? null
+                        : () async {
+                            final ok = await _runBatchTranslateFlow(
+                              ctx,
+                              ref: ref,
+                              storyUrl: storyUrl,
+                              currentChapterUrl:
+                                  currentChapterUrl ?? originalChinese.url,
+                            );
+                            if (ok) needsReload = true;
+                          },
+                  ),
                 if (originalChinese != null)
                   ListTile(
                     contentPadding: EdgeInsets.zero,
@@ -167,14 +301,17 @@ Future<ReaderTranslateAction?> showReaderTranslateSheet(
                                 db,
                                 items,
                               );
-                              if (added > 0 && ctx.mounted) {
-                                ScaffoldMessenger.of(ctx).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      'Đã lưu $added tên riêng vào từ điển',
+                              if (added > 0) {
+                                needsReload = true;
+                                if (ctx.mounted) {
+                                  ScaffoldMessenger.of(ctx).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Đã lưu $added tên riêng vào từ điển',
+                                      ),
                                     ),
-                                  ),
-                                );
+                                  );
+                                }
                               }
                             } catch (e) {
                               if (!ctx.mounted) return;
@@ -195,6 +332,7 @@ Future<ReaderTranslateAction?> showReaderTranslateSheet(
                   title: const Text('Từ điển tên riêng truyện này'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () async {
+                    needsReload = true;
                     await Navigator.push(
                       ctx,
                       MaterialPageRoute(
@@ -212,12 +350,24 @@ Future<ReaderTranslateAction?> showReaderTranslateSheet(
                   title: const Text('Cài đặt AI & VietPhrase'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () async {
+                    needsReload = true;
                     await Navigator.push(
                       ctx,
                       MaterialPageRoute(
                         builder: (_) => const TranslationSettingsScreen(),
                       ),
                     );
+                    final nextSettings = await svc.loadSettings();
+                    final nextPack = await svc.resolveInstalledLocalPack(
+                      nextSettings,
+                    );
+                    if (ctx.mounted) {
+                      setSheet(() {
+                        settings = nextSettings;
+                        installedPack = nextPack;
+                        translateAhead = nextSettings.translateAheadCount;
+                      });
+                    }
                   },
                 ),
               ],
@@ -227,6 +377,163 @@ Future<ReaderTranslateAction?> showReaderTranslateSheet(
       },
     ),
   );
+  return res ?? (needsReload ? ReaderTranslateAction.reloadTranslation : null);
+}
+
+Future<bool> _runBatchTranslateFlow(
+  BuildContext context, {
+  required WidgetRef ref,
+  required String storyUrl,
+  required String? currentChapterUrl,
+}) async {
+  final picked = await showDialog<int>(
+    context: context,
+    builder: (ctx) => SimpleDialog(
+      title: const Text('Chọn số chương muốn dịch'),
+      children: [
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(ctx, 5),
+          child: const Text('5 chương kế tiếp'),
+        ),
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(ctx, 10),
+          child: const Text('10 chương kế tiếp'),
+        ),
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(ctx, 20),
+          child: const Text('20 chương kế tiếp'),
+        ),
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(ctx, -1),
+          child: const Text('Toàn bộ truyện đang đọc'),
+        ),
+      ],
+    ),
+  );
+  if (picked == null || !context.mounted) return false;
+
+  final db = ref.read(appDbProvider);
+  final batch = BatchStoryTranslator(
+    db: db,
+    fetcher: ref.read(webFetcherProvider),
+    adapters: ref.read(adapterRepoProvider),
+    translator: ref.read(translationServiceProvider),
+  );
+  final cancel = BatchTranslateCancelToken();
+  var progress = const BatchTranslateProgress(
+    done: 0,
+    total: 0,
+    translated: 0,
+    skipped: 0,
+    failed: 0,
+    currentTitle: 'Đang chuẩn bị...',
+  );
+  var finished = false;
+  String? errorMsg;
+
+  await showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (dlgCtx) {
+      var started = false;
+      return StatefulBuilder(
+        builder: (ctx, setDlg) {
+          if (!started) {
+            started = true;
+            unawaited(() async {
+              try {
+                final res = await batch.translateStory(
+                  storyUrl: storyUrl,
+                  currentChapterUrl: currentChapterUrl,
+                  maxChapters: picked < 0 ? null : picked,
+                  onProgress: (p) {
+                    if (!ctx.mounted) return;
+                    setDlg(() => progress = p);
+                  },
+                );
+                if (!ctx.mounted) return;
+                setDlg(() {
+                  progress = res;
+                  finished = true;
+                });
+              } catch (e) {
+                if (!ctx.mounted) return;
+                setDlg(() {
+                  finished = true;
+                  errorMsg = friendlyError(e);
+                });
+              }
+            }());
+          }
+          final ratio = progress.total > 0
+              ? (progress.done / progress.total).clamp(0.0, 1.0)
+              : null;
+          return AlertDialog(
+            title: Text(
+              finished
+                  ? (cancel.isCancelled
+                        ? 'Đã dừng dịch hàng loạt'
+                        : 'Hoàn tất dịch hàng loạt')
+                  : 'Đang dịch hàng loạt...',
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                LinearProgressIndicator(value: finished ? 1.0 : ratio),
+                const SizedBox(height: 12),
+                Text(
+                  progress.total > 0
+                      ? 'Tiến độ: ${progress.done}/${progress.total} chương'
+                      : 'Đang kiểm tra mục lục...',
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Đã dịch: ${progress.translated} · Bỏ qua: ${progress.skipped} · Lỗi: ${progress.failed}',
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+                if (progress.currentTitle.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    progress.currentTitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(ctx).textTheme.bodySmall,
+                  ),
+                ],
+                if (errorMsg != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    'Lỗi: $errorMsg',
+                    style: TextStyle(
+                      color: Theme.of(ctx).colorScheme.error,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              if (!finished)
+                TextButton(
+                  onPressed: () {
+                    cancel.cancel();
+                    setDlg(() {});
+                  },
+                  child: const Text('Huỷ'),
+                )
+              else
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Đóng'),
+                ),
+            ],
+          );
+        },
+      );
+    },
+  );
+  return progress.translated > 0;
 }
 
 Future<int> _pickExtractedGlossary(
@@ -305,10 +612,13 @@ Future<bool> showQuickTranslateSheet(
       storyNames[g.source] = g.target;
     }
   }
+  final settings = await svc.loadSettings();
+  final pronounProfile = await svc.resolvePronounProfile(storyUrl, settings);
   final converted = svc.converter.convertText(
     selectedText,
     storyNames: storyNames,
     globalNames: globalNames,
+    pronounProfile: pronounProfile,
   );
   final alternatives = svc.converter.alternativeMeanings(
     selectedText,

@@ -15,6 +15,7 @@ import java.io.File
 class MainActivity : AudioServiceActivity() {
     private var volumePageTurn = false
     private var channel: MethodChannel? = null
+    private val onnxMtEngine = OnnxMtEngine()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -69,6 +70,66 @@ class MainActivity : AudioServiceActivity() {
                 else -> result.notImplemented()
             }
         }
+        val onnxChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "story_reader/onnx_mt"
+        )
+        onnxChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "loadModel" -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val args = call.arguments as? Map<String, Any?>
+                    if (args == null) {
+                        result.error("BAD_ARGS", "Thiếu cấu hình model ONNX", null)
+                    } else {
+                        onnxMtEngine.executeAsync(
+                            block = { onnxMtEngine.loadModel(args) },
+                            onResult = { ok -> runOnUiThread { result.success(ok) } },
+                            onError = { e ->
+                                runOnUiThread { result.error("ONNX_LOAD_ERROR", e.message, null) }
+                            },
+                        )
+                    }
+                }
+                "translateBatch" -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val args = call.arguments as? Map<String, Any?>
+                    @Suppress("UNCHECKED_CAST")
+                    val rawSeqs = args?.get("sequences") as? List<List<Number>>
+                    val maxNewTokens = (args?.get("maxNewTokens") as? Number)?.toInt() ?: 256
+                    if (rawSeqs == null) {
+                        result.error("BAD_ARGS", "Thiếu danh sách token đầu vào", null)
+                    } else {
+                        val seqs = rawSeqs.map { row -> row.map { it.toInt() } }
+                        onnxMtEngine.executeAsync(
+                            block = { onnxMtEngine.translateBatch(seqs, maxNewTokens) },
+                            onResult = { out -> runOnUiThread { result.success(out) } },
+                            onError = { e ->
+                                runOnUiThread { result.error("ONNX_RUN_ERROR", e.message, null) }
+                            },
+                        )
+                    }
+                }
+                "unloadModel" -> {
+                    onnxMtEngine.executeAsync(
+                        block = {
+                            onnxMtEngine.unloadModel()
+                            true
+                        },
+                        onResult = { ok -> runOnUiThread { result.success(ok) } },
+                        onError = { e ->
+                            runOnUiThread { result.error("ONNX_UNLOAD_ERROR", e.message, null) }
+                        },
+                    )
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        onnxMtEngine.close()
+        super.onDestroy()
     }
 
     // Đủ quyền "cài ứng dụng không rõ nguồn" chưa? Android < 8 không cần.

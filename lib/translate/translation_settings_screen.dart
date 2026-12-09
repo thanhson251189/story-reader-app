@@ -9,7 +9,9 @@ import '../core/providers.dart';
 import 'ai_translator.dart';
 import 'dict_manager.dart';
 import 'glossary_screen.dart';
+import 'local_mt_models.dart';
 import 'translation_service.dart';
+import 'vietphrase_engine.dart';
 
 /// Màn cài đặt Công cụ dịch (AI LLM + Convert VietPhrase Offline + Glossary).
 class TranslationSettingsScreen extends ConsumerStatefulWidget {
@@ -20,7 +22,7 @@ class TranslationSettingsScreen extends ConsumerStatefulWidget {
       _TranslationSettingsScreenState();
 }
 
-enum _DictFileKind { vietPhrase, luatNhan, pronouns, phienAm }
+enum _DictFileKind { vietPhrase, luatNhan, pronouns, phienAm, names }
 
 class _TranslationSettingsScreenState
     extends ConsumerState<TranslationSettingsScreen> {
@@ -31,6 +33,15 @@ class _TranslationSettingsScreenState
   bool _invertDe = true;
   bool _useLuatNhan = true;
   bool _filterParticles = true;
+  PronounProfile _pronounProfile = PronounProfile.classic;
+  LocalMtModelId _localMtModel = LocalMtModelId.moxhi30;
+  int _translateAheadCount = TranslationService.defaultTranslateAhead;
+
+  final Map<LocalMtModelId, bool> _localMtInstalled = {};
+  final Map<LocalMtModelId, int> _localMtBytes = {};
+  LocalMtModelId? _downloadingLocalMt;
+  double? _localMtProgress;
+  String? _localMtStatusMsg;
 
   AiProvider _provider = AiProvider.gemini;
   TranslateStyle _style = TranslateStyle.xianxia;
@@ -71,6 +82,12 @@ class _TranslationSettingsScreenState
     final s = await svc.loadSettings();
     await svc.dict.ensureLoaded();
     final gCount = await db.glossaryCount();
+    final localInstalled = <LocalMtModelId, bool>{};
+    final localBytes = <LocalMtModelId, int>{};
+    for (final pack in LocalMtPack.all) {
+      localInstalled[pack.modelId] = await svc.localMtManager.isInstalled(pack);
+      localBytes[pack.modelId] = await svc.localMtManager.installedBytes(pack);
+    }
     if (!mounted) return;
     setState(() {
       _autoChinese = s.autoChinese;
@@ -79,6 +96,15 @@ class _TranslationSettingsScreenState
       _invertDe = s.invertDe;
       _useLuatNhan = s.useLuatNhan;
       _filterParticles = s.filterParticles;
+      _pronounProfile = s.pronounProfile;
+      _localMtModel = s.localMtModel;
+      _translateAheadCount = s.translateAheadCount;
+      _localMtInstalled
+        ..clear()
+        ..addAll(localInstalled);
+      _localMtBytes
+        ..clear()
+        ..addAll(localBytes);
       _provider = s.aiConfig.provider;
       _style = s.aiConfig.style;
       _apiKeyCtrl.text = s.aiConfig.apiKey;
@@ -220,6 +246,10 @@ class _TranslationSettingsScreenState
           await svc.dict.importPhienAmFile(path),
           'Phiên âm',
         ),
+        _DictFileKind.names => (
+          await svc.dict.importCommunityNamesFile(path),
+          'Names cộng đồng',
+        ),
       };
       if (!mounted) return;
       setState(() {
@@ -232,6 +262,66 @@ class _TranslationSettingsScreenState
     } finally {
       if (mounted) setState(() => _downloadingDict = false);
     }
+  }
+
+  Future<void> _downloadLocalMt(LocalMtPack pack) async {
+    if (_downloadingLocalMt != null) return;
+    setState(() {
+      _downloadingLocalMt = pack.modelId;
+      _localMtProgress = 0;
+      _localMtStatusMsg = 'Đang chuẩn bị tải ${pack.shortName}...';
+    });
+    try {
+      final svc = ref.read(translationServiceProvider);
+      final db = ref.read(appDbProvider);
+      await svc.localMtManager.downloadPack(
+        pack,
+        onProgress: (p, msg) {
+          if (!mounted) return;
+          setState(() {
+            _localMtProgress = p;
+            _localMtStatusMsg = msg;
+          });
+        },
+      );
+      final installed = await svc.localMtManager.isInstalled(pack);
+      final bytes = await svc.localMtManager.installedBytes(pack);
+      // Tự chọn gói vừa tải làm mặc định cho AI Offline.
+      await db.setSetting(
+        TranslationService.keyLocalMtModel,
+        LocalMtPack.idKey(pack.modelId),
+      );
+      if (!mounted) return;
+      setState(() {
+        _localMtInstalled[pack.modelId] = installed;
+        _localMtBytes[pack.modelId] = bytes;
+        _localMtModel = pack.modelId;
+        _localMtStatusMsg = 'Đã cài xong ${pack.shortName}';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(
+        () => _localMtStatusMsg =
+            'Tải ${pack.shortName} lỗi: ${friendlyError(e)}',
+      );
+    } finally {
+      if (mounted) setState(() => _downloadingLocalMt = null);
+    }
+  }
+
+  Future<void> _deleteLocalMt(LocalMtPack pack) async {
+    if (_downloadingLocalMt != null) return;
+    final svc = ref.read(translationServiceProvider);
+    if (_localMtModel == pack.modelId) {
+      await svc.localMt.unload().catchError((_) {});
+    }
+    await svc.localMtManager.deletePack(pack);
+    if (!mounted) return;
+    setState(() {
+      _localMtInstalled[pack.modelId] = false;
+      _localMtBytes[pack.modelId] = 0;
+      _localMtStatusMsg = 'Đã xoá ${pack.shortName}';
+    });
   }
 
   @override
@@ -276,40 +366,75 @@ class _TranslationSettingsScreenState
                             const SizedBox(height: 8),
                             SizedBox(
                               width: double.infinity,
-                              child: SegmentedButton<TranslationMode>(
-                                segments: const [
-                                  ButtonSegment(
-                                    value: TranslationMode.hybrid,
-                                    label: Text('Hybrid'),
-                                  ),
-                                  ButtonSegment(
-                                    value: TranslationMode.ai,
-                                    label: Text('AI'),
-                                  ),
-                                  ButtonSegment(
-                                    value: TranslationMode.convert,
-                                    label: Text('Convert'),
-                                  ),
-                                  ButtonSegment(
-                                    value: TranslationMode.off,
-                                    label: Text('Tắt'),
-                                  ),
+                              child: Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: [
+                                  for (final m in const [
+                                    (TranslationMode.hybrid, 'Hybrid'),
+                                    (TranslationMode.localAi, 'AI Offline'),
+                                    (TranslationMode.ai, 'AI Cloud'),
+                                    (TranslationMode.convert, 'Convert'),
+                                    (TranslationMode.off, 'Tắt'),
+                                  ])
+                                    ChoiceChip(
+                                      label: Text(m.$2),
+                                      selected: _defaultMode == m.$1,
+                                      onSelected: (_) async {
+                                        setState(() => _defaultMode = m.$1);
+                                        await db.setSetting(
+                                          TranslationService.keyDefaultMode,
+                                          TranslationService.modeKey(m.$1),
+                                        );
+                                      },
+                                    ),
                                 ],
-                                selected: {_defaultMode},
-                                onSelectionChanged: (s) async {
-                                  final m = s.first;
-                                  setState(() => _defaultMode = m);
-                                  await db.setSetting(
-                                    TranslationService.keyDefaultMode,
-                                    TranslationService.modeKey(m),
-                                  );
-                                },
                               ),
                             ),
                             const SizedBox(height: 6),
                             Text(
-                              'Hybrid: mở chương tức thì bằng Convert offline, đồng thời '
-                              'tự nâng cấp sang bản AI mượt trong nền (và nghe TTS bằng bản AI).',
+                              'Hybrid: mở chương tức thì bằng Convert offline, rồi tự nâng cấp mượt trong nền '
+                              '(ưu tiên AI Cloud nếu có key, hoặc AI Offline ONNX nếu đã tải model).',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Divider(height: 1),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Tự động dịch trước chương kế tiếp',
+                              style: theme.textTheme.bodyMedium,
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                for (final n in const [0, 1, 3, 5, 10])
+                                  ChoiceChip(
+                                    label: Text(
+                                      n == 0 ? 'Tắt (0)' : '$n chương',
+                                    ),
+                                    selected: _translateAheadCount == n,
+                                    onSelected: (_) async {
+                                      setState(() => _translateAheadCount = n);
+                                      await db.setSetting(
+                                        TranslationService
+                                            .keyTranslateAheadCount,
+                                        '$n',
+                                      );
+                                    },
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Khi bạn đọc chương hiện tại, máy sẽ âm thầm dịch sẵn số chương kế tiếp đã chọn (cả AI Offline lẫn AI Cloud).',
                               style: theme.textTheme.bodySmall,
                             ),
                           ],
@@ -334,7 +459,141 @@ class _TranslationSettingsScreenState
                   ),
                 ),
 
-                _section('AI Dịch (Gemini / DeepSeek / OpenAI)'),
+                _section('AI Dịch Offline (ONNX — Moxhi / Hachimi)'),
+                Card(
+                  margin: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Column(
+                    children: [
+                      for (var i = 0; i < LocalMtPack.all.length; i++) ...[
+                        if (i > 0) const Divider(height: 1),
+                        Builder(
+                          builder: (_) {
+                            final pack = LocalMtPack.all[i];
+                            final installed =
+                                _localMtInstalled[pack.modelId] ?? false;
+                            final bytes = _localMtBytes[pack.modelId] ?? 0;
+                            final mb = (bytes / (1024 * 1024)).toStringAsFixed(
+                              1,
+                            );
+                            final isBusy = _downloadingLocalMt == pack.modelId;
+                            final isSelected = _localMtModel == pack.modelId;
+                            return Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                12,
+                                10,
+                                12,
+                                10,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: InkWell(
+                                          onTap: () async {
+                                            setState(
+                                              () =>
+                                                  _localMtModel = pack.modelId,
+                                            );
+                                            await db.setSetting(
+                                              TranslationService
+                                                  .keyLocalMtModel,
+                                              pack.id,
+                                            );
+                                          },
+                                          child: Row(
+                                            children: [
+                                              Icon(
+                                                isSelected
+                                                    ? Icons.radio_button_checked
+                                                    : Icons.radio_button_off,
+                                                color: isSelected
+                                                    ? theme.colorScheme.primary
+                                                    : theme
+                                                          .colorScheme
+                                                          .onSurfaceVariant,
+                                              ),
+                                              const SizedBox(width: 10),
+                                              Expanded(
+                                                child: Column(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
+                                                  children: [
+                                                    Text(
+                                                      pack.title,
+                                                      style: theme
+                                                          .textTheme
+                                                          .titleSmall,
+                                                    ),
+                                                    const SizedBox(height: 2),
+                                                    Text(
+                                                      '${pack.description}\n'
+                                                      '${pack.attribution} · '
+                                                      '${installed ? 'Đã tải ($mb MB)' : 'Chưa tải (${pack.sizeLabel})'}',
+                                                      style: theme
+                                                          .textTheme
+                                                          .bodySmall,
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      if (!installed)
+                                        FilledButton.tonalIcon(
+                                          onPressed: _downloadingLocalMt != null
+                                              ? null
+                                              : () => _downloadLocalMt(pack),
+                                          icon: const Icon(
+                                            Icons.download_outlined,
+                                            size: 18,
+                                          ),
+                                          label: const Text('Tải'),
+                                        )
+                                      else
+                                        IconButton(
+                                          tooltip: 'Xoá mô hình',
+                                          onPressed: _downloadingLocalMt != null
+                                              ? null
+                                              : () => _deleteLocalMt(pack),
+                                          icon: const Icon(
+                                            Icons.delete_outline,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                  if (isBusy) ...[
+                                    const SizedBox(height: 8),
+                                    LinearProgressIndicator(
+                                      value: _localMtProgress,
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                      if (_localMtStatusMsg != null)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              _localMtStatusMsg!,
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+
+                _section('AI Dịch Cloud (Gemini / DeepSeek / OpenAI)'),
                 Card(
                   margin: const EdgeInsets.symmetric(horizontal: 12),
                   child: Padding(
@@ -578,6 +837,12 @@ class _TranslationSettingsScreenState
                                         _importDictFile(_DictFileKind.phienAm),
                               child: const Text('Nhập PhienAm.txt'),
                             ),
+                            OutlinedButton(
+                              onPressed: _downloadingDict
+                                  ? null
+                                  : () => _importDictFile(_DictFileKind.names),
+                              child: const Text('Nhập Names.txt'),
+                            ),
                             if (_dictStatus?.hasFullPack == true)
                               TextButton(
                                 onPressed: _downloadingDict
@@ -600,12 +865,59 @@ class _TranslationSettingsScreenState
                         ),
                       ),
                       const Divider(height: 1),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Xưng hô Convert mặc định',
+                              style: theme.textTheme.bodyMedium,
+                            ),
+                            const SizedBox(height: 8),
+                            SizedBox(
+                              width: double.infinity,
+                              child: SegmentedButton<PronounProfile>(
+                                segments: const [
+                                  ButtonSegment(
+                                    value: PronounProfile.classic,
+                                    label: Text('Cổ trang'),
+                                  ),
+                                  ButtonSegment(
+                                    value: PronounProfile.modern,
+                                    label: Text('Hiện đại'),
+                                  ),
+                                  ButtonSegment(
+                                    value: PronounProfile.off,
+                                    label: Text('Tắt'),
+                                  ),
+                                ],
+                                selected: {_pronounProfile},
+                                onSelectionChanged: (s) async {
+                                  final p = s.first;
+                                  setState(() => _pronounProfile = p);
+                                  await db.setSetting(
+                                    TranslationService.keyPronounProfile,
+                                    TranslationService.pronounProfileKey(p),
+                                  );
+                                },
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Có thể đổi riêng từng truyện ngay tại menu Dịch trong màn đọc.',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Divider(height: 1),
                       SwitchListTile(
                         title: const Text(
                           'Áp dụng Luật Nhân (QuickTranslator)',
                         ),
                         subtitle: const Text(
-                          'Đảo cấu trúc câu ("在...面前", "对...说", "...大人") cho tự nhiên hơn',
+                          'Đảo cấu trúc câu ("在...面前", "把...", "比...", "一边...一边...", "虽然...但是...") cho tự nhiên hơn',
                         ),
                         value: _useLuatNhan,
                         onChanged: (v) async {

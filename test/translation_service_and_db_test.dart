@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -15,7 +17,10 @@ import 'package:story_reader/translate/ai_translator.dart';
 import 'package:story_reader/translate/compact_phrase_dict.dart';
 import 'package:story_reader/translate/dict_manager.dart';
 import 'package:story_reader/translate/glossary.dart';
+import 'package:story_reader/translate/local_mt_models.dart';
+import 'package:story_reader/translate/local_mt_translator.dart';
 import 'package:story_reader/translate/translation_service.dart';
+import 'package:story_reader/translate/vietphrase_engine.dart';
 
 void main() {
   setUpAll(() async {
@@ -237,4 +242,154 @@ void main() {
 
     await (await db.database).close();
   });
+
+  test(
+    'PronounProfile ghi đè theo từng truyện áp dụng độc lập khi dịch',
+    () async {
+      final db = await freshDb('test_tr_pronoun_override.db');
+      final svc = TranslationService(
+        db: db,
+        dict: DictManager(
+          phienAmOverride: const {'他': 'tha', '修': 'tu', '仙': 'tiên'},
+          pronounsOverride: CompactPhraseDict.fromText('他=hắn\n'),
+          coreOverride: CompactPhraseDict.fromMap({'修仙': 'tu tiên'}),
+        ),
+      );
+
+      await svc.setStoryPronounOverride(
+        'https://cn.test/modern',
+        PronounProfile.modern,
+      );
+
+      final modernRes = await svc.translateForReader(
+        ChapterContent(
+          url: 'https://cn.test/modern/1.html',
+          title: '第1章 手机',
+          paragraphs: const ['他拿起手机'],
+        ),
+        storyUrl: 'https://cn.test/modern',
+      );
+      expect(modernRes.chapter.title, 'Chương 1: Điện thoại');
+      expect(modernRes.chapter.paragraphs.first, startsWith('Anh ấy '));
+
+      final classicRes = await svc.translateForReader(
+        ChapterContent(
+          url: 'https://cn.test/classic/1.html',
+          title: '第1章 修仙',
+          paragraphs: const ['他开始修仙'],
+        ),
+        storyUrl: 'https://cn.test/classic',
+      );
+      expect(classicRes.chapter.paragraphs.first, startsWith('Hắn '));
+
+      await (await db.database).close();
+    },
+  );
+
+  test('Hybrid dùng local_mt khi không có API key, cache theo model id và ChapterPrefetcher tôn trọng translateAheadCount', () async {
+    final db = await freshDb('test_tr_local_mt_prefetch.db');
+    addTearDown(() async => (await db.database).close());
+
+    final tmpDir = Directory.systemTemp.createTempSync('tr_svc_local_mt_');
+    addTearDown(() {
+      if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+    });
+
+    Future<void> installStubPack(LocalMtPack pack) async {
+      final dir = Directory(p.join(tmpDir.path, 'local_mt', pack.id));
+      await dir.create(recursive: true);
+      for (final spec in pack.files) {
+        final f = File(p.join(dir.path, spec.localName));
+        await f.writeAsBytes(Uint8List(spec.minBytes + 8));
+      }
+    }
+
+    await installStubPack(LocalMtPack.moxhi30);
+    await installStubPack(LocalMtPack.hachimi60qt);
+
+    final manager = LocalMtManager(baseDirOverride: tmpDir.path);
+    final fakeTranslator = _StubLocalMtTranslator(manager: manager);
+    final svc = TranslationService(
+      db: db,
+      dict: fakeDict(),
+      localMtManager: manager,
+      localMt: fakeTranslator,
+    );
+
+    // Chế độ mặc định hybrid không có Cloud key nhưng có local ONNX.
+    await db.setSetting(TranslationService.keyLocalMtModel, 'moxhi30');
+    final ch1 = ChapterContent(
+      url: 'book:lm:1',
+      title: '第1章 修仙',
+      paragraphs: const ['韩立开始修仙了，这是一个漫长的修仙之路，充满了未知与危险。'],
+      nextUrl: 'book:lm:2',
+    );
+    final r1 = await svc.translateForReader(ch1, storyUrl: 'book:lm');
+    expect(r1.engineUsed, 'convert');
+    expect(r1.aiPending, isTrue);
+
+    final t1 = await svc.translateWithPreferredAi(ch1, storyUrl: 'book:lm');
+    expect(t1.engine, 'local_mt');
+    expect(t1.model, 'moxhi30');
+
+    final r1Cached = await svc.translateForReader(ch1, storyUrl: 'book:lm');
+    expect(r1Cached.engineUsed, 'local_mt');
+    expect(r1Cached.aiModel, 'moxhi30');
+
+    // Đổi model sang HachimiMT-60-QT: cache cũ của moxhi30 không dùng lại -> aiPending=true.
+    await db.setSetting(TranslationService.keyLocalMtModel, 'hachimi60qt');
+    final r1Switch = await svc.translateForReader(ch1, storyUrl: 'book:lm');
+    expect(r1Switch.engineUsed, 'convert');
+    expect(r1Switch.aiPending, isTrue);
+    final t2 = await svc.translateWithPreferredAi(ch1, storyUrl: 'book:lm');
+    expect(t2.model, 'hachimi60qt');
+
+    // Kiểm tra ChapterPrefetcher tôn trọng translateAheadCount (0 vs 4).
+    for (var i = 1; i <= 5; i++) {
+      await db.cacheChapter(
+        ChapterContent(
+          url: 'book:ahead:$i',
+          title: '第$i章 修仙',
+          paragraphs: const ['韩立开始修仙了，这是一个漫长的修仙之路，充满了未知与危险。'],
+          nextUrl: i < 5 ? 'book:ahead:${i + 1}' : null,
+        ),
+      );
+    }
+    final prefetcher = ChapterPrefetcher(
+      db: db,
+      fetcher: WebFetcher(),
+      adapters: AdapterRepository([]),
+      gap: Duration.zero,
+      translator: svc,
+    );
+
+    fakeTranslator.calls = 0;
+    await db.setSetting(TranslationService.keyTranslateAheadCount, '0');
+    await prefetcher.prefetch('book:ahead:1');
+    expect(fakeTranslator.calls, 0);
+
+    await db.setSetting(TranslationService.keyTranslateAheadCount, '4');
+    await prefetcher.prefetch('book:ahead:1');
+    expect(fakeTranslator.calls, 4);
+  });
+}
+
+class _StubLocalMtTranslator extends LocalMtTranslator {
+  int calls = 0;
+  _StubLocalMtTranslator({required super.manager});
+
+  @override
+  Future<ChapterContent> translateChapter(
+    ChapterContent raw, {
+    required LocalMtPack pack,
+  }) async {
+    calls++;
+    return ChapterContent(
+      url: raw.url,
+      title: 'Chương (${pack.id})',
+      paragraphs: [for (final p in raw.paragraphs) '${pack.id}: $p'],
+      nextUrl: raw.nextUrl,
+      prevUrl: raw.prevUrl,
+    );
+  }
 }

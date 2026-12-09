@@ -99,12 +99,42 @@ class CompactPhraseDict {
     return dedup;
   }
 
+  /// Giải mã bytes văn bản hỗ trợ tự động UTF-16 LE/BE BOM và UTF-8 (có hoặc không BOM).
+  static String decodeTextBytes(Uint8List bytes) {
+    if (bytes.isEmpty) return '';
+    if (bytes.length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) {
+      final count = (bytes.length - 2) ~/ 2;
+      final units = Uint16List(count);
+      for (var i = 0; i < count; i++) {
+        final off = 2 + i * 2;
+        units[i] = bytes[off] | (bytes[off + 1] << 8);
+      }
+      return String.fromCharCodes(units);
+    }
+    if (bytes.length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) {
+      final count = (bytes.length - 2) ~/ 2;
+      final units = Uint16List(count);
+      for (var i = 0; i < count; i++) {
+        final off = 2 + i * 2;
+        units[i] = (bytes[off] << 8) | bytes[off + 1];
+      }
+      return String.fromCharCodes(units);
+    }
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xEF &&
+        bytes[1] == 0xBB &&
+        bytes[2] == 0xBF) {
+      return utf8.decode(Uint8List.sublistView(bytes, 3), allowMalformed: true);
+    }
+    return utf8.decode(bytes, allowMalformed: true);
+  }
+
   /// Biên dịch file `key=val1/val2` sang file nhị phân dòng `key\tval\n` đã sắp xếp.
   static Future<int> compileToSortedFile(String inputPath, String outputPath) =>
       Isolate.run(() => _compileSync(inputPath, outputPath));
 
   static int _compileSync(String inputPath, String outputPath) {
-    final raw = File(inputPath).readAsStringSync();
+    final raw = decodeTextBytes(File(inputPath).readAsBytesSync());
     final dedup = _parseLines(raw);
 
     final items = <(Uint8List key, Uint8List val)>[

@@ -35,14 +35,27 @@ class ChapterPrefetcher {
     final gen = ++_gen;
     final raw = int.tryParse(await db.getSetting('prefetchCount') ?? '');
     final count = (raw ?? defaultCount).clamp(1, maxCount);
+    final rawAhead = translator == null
+        ? 0
+        : int.tryParse(
+            await db.getSetting(TranslationService.keyTranslateAheadCount) ??
+                '',
+          );
+    final translateCount = translator == null
+        ? 0
+        : (rawAhead ?? TranslationService.defaultTranslateAhead).clamp(
+            0,
+            TranslationService.maxTranslateAhead,
+          );
+    final totalSteps = count > translateCount ? count : translateCount;
     var url = startUrl;
     var fetched = 0;
-    for (var i = 0; i < count && url != null && gen == _gen; i++) {
+    for (var i = 0; i < totalSteps && url != null && gen == _gen; i++) {
       try {
         final cached = await db.getCachedChapter(url);
         if (gen != _gen) return;
         if (cached != null) {
-          if (i < 2) {
+          if (i < translateCount) {
             await translator?.prefetchAiIfNeeded(
               cached,
               storyUrl: storyUrlFromChapter(cached.url),
@@ -66,7 +79,7 @@ class ChapterPrefetcher {
         final full = await db.fillNav(c);
         await db.cacheChapter(full);
         debugPrint('Prefetch xong: ${full.title}');
-        if (i < 2) {
+        if (i < translateCount) {
           await translator?.prefetchAiIfNeeded(
             full,
             storyUrl: storyUrlFromChapter(full.url),
