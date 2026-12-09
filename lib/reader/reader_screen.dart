@@ -18,6 +18,9 @@ import '../settings/word_fix_screen.dart';
 import '../sources/source_login_screen.dart';
 import '../sources/source_switch_screen.dart';
 import '../sources/sources_screen.dart';
+import '../translate/cjk_utils.dart';
+import '../translate/reader_translate_sheet.dart';
+import '../translate/translation_service.dart';
 import '../tts/tts_player.dart';
 import 'reader_fonts.dart';
 import 'toc_screen.dart';
@@ -63,8 +66,14 @@ class ReaderScreen extends ConsumerStatefulWidget {
   /// không mang số.
   static int? chapterNumberFromTitle(String title) {
     final m = _chapterHead.firstMatch(title);
-    if (m == null) return null;
-    return double.tryParse(m[1]!.replaceAll(',', '.'))?.floor();
+    if (m != null) {
+      return double.tryParse(m[1]!.replaceAll(',', '.'))?.floor();
+    }
+    final cn = RegExp(
+      r'^\s*第\s*([0-9零〇一壹二贰两兩三叁四肆五伍六陆七柒八捌九玖十拾百佰千仟万萬]+)\s*[章回节節卷集部篇]',
+    ).firstMatch(title);
+    if (cn != null) return CjkUtils.parseChineseNumber(cn[1]!);
+    return null;
   }
 
   /// Tên chương sau phần số ("Chương 12: Tên" → "Tên"); dòng số chương đã
@@ -226,6 +235,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   // Bản gốc TRƯỚC khi áp sửa từ: thêm cụm từ mới lúc đang đọc (bôi đen →
   // "Đổi từ") cần áp lại từ bản gốc, không phải chồng sửa lên bản đã sửa.
   ChapterContent? _contentRaw;
+  // Bản tiếng Trung gốc trước khi dịch (phục vụ song ngữ, dịch lại AI & Glossary).
+  ChapterContent? _originalChinese;
+  String _translateEngine = 'none';
+  String? _aiModel;
+  bool _aiTranslating = false;
+  ChapterContent? _pendingAiUpgrade;
+  bool _bilingual = false;
+  bool _isChineseSource = false;
   // Text đang bôi đen (onSelectionChanged của SelectionArea báo về). Menu
   // Copy/Đổi từ/Dịch/Đánh dấu của app tự vẽ trong ROOT OVERLAY theo trạng
   // thái này thay vì dùng toolbar tự động của SDK — trên máy thật selection
@@ -379,6 +396,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           5,
         );
     _volPage = (await db.getSetting('volPageTurn') ?? '0') == '1';
+    _bilingual =
+        (await db.getSetting(TranslationService.keyBilingual) ?? '0') == '1';
     if (mounted) setState(() {});
     _syncVolKeys();
     await _load(widget.url);
@@ -608,26 +627,38 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       }
       final cc = await db.fillNav(c);
       await db.cacheChapter(cc, touchFetchedAt: attemptedRefresh);
-      // Sửa từ người dùng dạy cho phần HIỂN THỊ; cache giữ bản gốc (cache
-      // bản đã sửa thì xoá cụm từ trong danh sách không khôi phục được).
-      final fixed = await db.fixWords(cc, storyUrl: _storyUrlOf(url));
+      final storyUrl = _storyUrlOf(url);
+      final translated = await _applyChapterTranslation(cc, storyUrl, loadGen);
+      if (translated == null || !mounted || loadGen != _loadGen) return;
       await db.setSetting('lastUrl', url);
       final storyName = widget.storyTitle?.trim();
       final label = (storyName != null && storyName.isNotEmpty)
           ? storyName
-          : cc.title;
+          : translated.shown.title;
       if (label.isNotEmpty) await db.setSetting('lastTitle', label);
-      await db.touchLibrary(_storyUrlOf(url), url);
+      await db.touchLibrary(storyUrl, url);
       unawaited(ref.read(chapterPrefetcherProvider).prefetch(cc.nextUrl));
       final saved = await db.getPosition(url);
       if (!mounted || loadGen != _loadGen) return;
       setState(() {
-        _content = fixed;
-        _contentRaw = cc;
-        _paraKeys = List.generate(fixed.paragraphs.length, (_) => GlobalKey());
+        _originalChinese = cc;
+        _content = translated.shown;
+        _contentRaw = translated.raw;
+        _translateEngine = translated.engine;
+        _aiModel = translated.aiModel;
+        _isChineseSource = translated.isChineseSource;
+        _aiTranslating = translated.aiPending;
+        _pendingAiUpgrade = null;
+        _paraKeys = List.generate(
+          translated.shown.paragraphs.length,
+          (_) => GlobalKey(),
+        );
         _flashPara = -1;
         _loading = false;
       });
+      if (translated.aiPending) {
+        unawaited(_runBackgroundAi(cc, storyUrl, loadGen));
+      }
       unawaited(_refreshSaved());
       unawaited(_nudgeSaveIfNeeded());
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1012,10 +1043,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     final db = ref.read(appDbProvider);
     final filled = await db.fillNav(cleaned);
     await db.cacheChapter(filled);
-    // Hiển thị bản đã sửa từ (cache giữ bản gốc — xem đường _load).
-    final shown = await db.fixWords(filled, storyUrl: _storyUrlOf(filled.url));
+    final storyUrl = _storyUrlOf(filled.url);
+    final tr = await _applyChapterTranslation(filled, storyUrl, _loadGen);
+    if (tr == null || !mounted) return;
     await db.setSetting('lastUrl', filled.url);
-    await db.touchLibrary(_storyUrlOf(filled.url), filled.url);
+    await db.touchLibrary(storyUrl, filled.url);
     // Mở chương khác qua WebView khi đang nghe cũng dừng nghe như đường
     // _load — không giữ phiên nghe chương cũ sau khi đã xem chương mới.
     if (_player.playing && _player.chapter?.url != filled.url) {
@@ -1023,19 +1055,182 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     }
     if (!mounted) return;
     setState(() {
-      _content = shown;
-      _contentRaw = filled;
-      _paraKeys = List.generate(shown.paragraphs.length, (_) => GlobalKey());
+      _originalChinese = filled;
+      _content = tr.shown;
+      _contentRaw = tr.raw;
+      _translateEngine = tr.engine;
+      _aiModel = tr.aiModel;
+      _isChineseSource = tr.isChineseSource;
+      _aiTranslating = tr.aiPending;
+      _pendingAiUpgrade = null;
+      _paraKeys = List.generate(tr.shown.paragraphs.length, (_) => GlobalKey());
       _flashPara = -1;
       _error = null;
       _loading = false;
     });
+    if (tr.aiPending) {
+      unawaited(_runBackgroundAi(filled, storyUrl, _loadGen));
+    }
     // Hai việc _load có mà trước đây đường WebView thiếu: nhãn "Chương x/y"
     // bị stale, và không tải trước chương kế sau khi vượt chặn thủ công.
     unawaited(_updateProgress(filled.url));
     unawaited(ref.read(chapterPrefetcherProvider).prefetch(filled.nextUrl));
     unawaited(_refreshSaved());
     unawaited(_nudgeSaveIfNeeded());
+  }
+
+  Future<
+    ({
+      ChapterContent raw,
+      ChapterContent shown,
+      String engine,
+      String? aiModel,
+      bool aiPending,
+      bool isChineseSource,
+    })?
+  >
+  _applyChapterTranslation(
+    ChapterContent cc,
+    String storyUrl,
+    int loadGen,
+  ) async {
+    final db = ref.read(appDbProvider);
+    final svc = ref.read(translationServiceProvider);
+    final res = await svc.translateForReader(cc, storyUrl: storyUrl);
+    if (!mounted || loadGen != _loadGen) return null;
+    final shown = await db.fixWords(res.chapter, storyUrl: storyUrl);
+    if (!mounted || loadGen != _loadGen) return null;
+    return (
+      raw: res.chapter,
+      shown: shown,
+      engine: res.engineUsed,
+      aiModel: res.aiModel,
+      aiPending: res.aiPending,
+      isChineseSource: res.isChineseSource,
+    );
+  }
+
+  Future<void> _runBackgroundAi(
+    ChapterContent cc,
+    String storyUrl,
+    int loadGen, {
+    bool force = false,
+  }) async {
+    final svc = ref.read(translationServiceProvider);
+    final db = ref.read(appDbProvider);
+    try {
+      final aiRaw = await svc.translateWithAi(
+        cc,
+        storyUrl: storyUrl,
+        force: force,
+      );
+      if (!mounted || loadGen != _loadGen) return;
+      final aiShown = await db.fixWords(aiRaw, storyUrl: storyUrl);
+      if (!mounted || loadGen != _loadGen) return;
+      final s = await svc.loadSettings();
+      if (!mounted || loadGen != _loadGen) return;
+      final canSwapImmediately =
+          force ||
+          ((!_scroll.hasClients || _scroll.offset < 150) &&
+              !(_player.playing && _player.chapter?.url == cc.url));
+      setState(() {
+        _aiTranslating = false;
+        if (canSwapImmediately) {
+          _content = aiShown;
+          _contentRaw = aiRaw;
+          _translateEngine = 'ai';
+          _aiModel = s.aiConfig.model;
+          _pendingAiUpgrade = null;
+          _paraKeys = List.generate(
+            aiShown.paragraphs.length,
+            (_) => GlobalKey(),
+          );
+        } else {
+          _pendingAiUpgrade = aiRaw;
+          _aiModel = s.aiConfig.model;
+        }
+      });
+    } catch (e) {
+      if (!mounted || loadGen != _loadGen) return;
+      setState(() => _aiTranslating = false);
+      if (force) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Dịch AI lỗi: ${friendlyError(e)}')),
+        );
+      }
+    }
+  }
+
+  Future<void> _applyPendingAi() async {
+    final raw = _pendingAiUpgrade;
+    if (raw == null) return;
+    final db = ref.read(appDbProvider);
+    final shown = await db.fixWords(raw, storyUrl: _storyUrlOf(raw.url));
+    if (!mounted) return;
+    setState(() {
+      _content = shown;
+      _contentRaw = raw;
+      _translateEngine = 'ai';
+      _pendingAiUpgrade = null;
+      _paraKeys = List.generate(shown.paragraphs.length, (_) => GlobalKey());
+    });
+  }
+
+  Future<void> _reapplyTranslation() async {
+    final orig = _originalChinese;
+    if (orig == null) return;
+    final loadGen = _loadGen;
+    final storyUrl = _storyUrlOf(orig.url);
+    final svc = ref.read(translationServiceProvider);
+    _bilingual =
+        (await ref
+                .read(appDbProvider)
+                .getSetting(TranslationService.keyBilingual) ??
+            '0') ==
+        '1';
+    final tr = await _applyChapterTranslation(orig, storyUrl, loadGen);
+    if (tr == null || !mounted || loadGen != _loadGen) return;
+    setState(() {
+      _content = tr.shown;
+      _contentRaw = tr.raw;
+      _translateEngine = tr.engine;
+      _aiModel = tr.aiModel;
+      _aiTranslating = tr.aiPending;
+      _pendingAiUpgrade = null;
+      _paraKeys = List.generate(tr.shown.paragraphs.length, (_) => GlobalKey());
+    });
+    if (tr.aiPending) {
+      unawaited(_runBackgroundAi(orig, storyUrl, loadGen));
+    }
+    // Tránh unused warning nếu svc không gọi thêm.
+    svc.hashCode;
+  }
+
+  Future<void> _openTranslateSheet() async {
+    final c = _content;
+    if (c == null) return;
+    final orig = _originalChinese;
+    final storyUrl = _storyUrlOf(c.url);
+    final action = await showReaderTranslateSheet(
+      context,
+      ref: ref,
+      storyUrl: storyUrl,
+      storyTitle: widget.storyTitle,
+      originalChinese: orig,
+      engineUsed: _translateEngine,
+      aiModel: _aiModel,
+      bilingual: _bilingual,
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case ReaderTranslateAction.reloadTranslation:
+      case ReaderTranslateAction.toggleBilingual:
+        await _reapplyTranslation();
+      case ReaderTranslateAction.retranslateAi:
+        if (orig == null) return;
+        setState(() => _aiTranslating = true);
+        unawaited(_runBackgroundAi(orig, storyUrl, _loadGen, force: true));
+    }
   }
 
   // Nguồn yêu cầu tài khoản (adapter khai báo loginUrl): hiện nút đăng nhập
@@ -1987,6 +2182,25 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                     ),
                                   ),
                             actions: [
+                              if (c != null &&
+                                  (_isChineseSource ||
+                                      _translateEngine != 'none'))
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  icon: _aiTranslating
+                                      ? const SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Icon(Icons.translate),
+                                  onPressed: _loading
+                                      ? null
+                                      : _openTranslateSheet,
+                                  tooltip: 'Dịch truyện',
+                                ),
                               if (c != null)
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
@@ -2041,6 +2255,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                       : Icons.more_vert,
                                 ),
                                 onSelected: (v) {
+                                  if (v == 'translate') _openTranslateSheet();
                                   if (v == 'marks') _openBookmarks();
                                   if (v == 'timer') _sleepTimerMenu();
                                   if (v == 'settings') _openSettings();
@@ -2049,6 +2264,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                   }
                                 },
                                 itemBuilder: (_) => [
+                                  if (c != null)
+                                    const PopupMenuItem(
+                                      value: 'translate',
+                                      child: Text('Dịch truyện (Trung → Việt)'),
+                                    ),
                                   if (c != null)
                                     const PopupMenuItem(
                                       value: 'marks',
@@ -2391,6 +2611,23 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (_pendingAiUpgrade != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Material(
+                        color: Theme.of(context).colorScheme.secondaryContainer,
+                        borderRadius: BorderRadius.circular(10),
+                        child: ListTile(
+                          dense: true,
+                          leading: const Icon(Icons.auto_awesome, size: 20),
+                          title: const Text('Đã có bản dịch AI mượt hơn'),
+                          trailing: TextButton(
+                            onPressed: _applyPendingAi,
+                            child: const Text('Áp dụng'),
+                          ),
+                        ),
+                      ),
+                    ),
                   Text(
                     c.title,
                     style: style.copyWith(
@@ -2712,6 +2949,19 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     final text = (_selectedText ?? '').trim();
     _clearSelection();
     if (text.isEmpty || !mounted) return;
+    if (CjkUtils.stats(text).cjk > 0 && _content != null) {
+      final changed = await showQuickTranslateSheet(
+        context,
+        ref: ref,
+        selectedText: text,
+        storyUrl: _storyUrlOf(_content!.url),
+        storyTitle: widget.storyTitle,
+      );
+      if (changed && mounted) {
+        await _reapplyTranslation();
+      }
+      return;
+    }
     await Clipboard.setData(ClipboardData(text: text));
     try {
       await launchUrl(
@@ -2925,7 +3175,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     String chunkText,
     Color fg,
   ) {
-    final styleKey = '$_fontId|$_fontSize|$_lineHeight|${fg.toARGB32()}';
+    final showBilingual =
+        _bilingual &&
+        _translateEngine != 'none' &&
+        _originalChinese != null &&
+        _originalChinese!.paragraphs.length == c.paragraphs.length;
+    final styleKey =
+        '$_fontId|$_fontSize|$_lineHeight|${fg.toARGB32()}|$showBilingual';
     var base = _paraBaseCache;
     if (base == null ||
         !identical(c, _paraBaseContent) ||
@@ -2944,13 +3200,39 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       _paraBaseStyle = styleKey;
     }
     final pad = EdgeInsets.only(bottom: _fontSize * 0.7);
+    final origStyle = showBilingual
+        ? style.copyWith(
+            fontSize: (_fontSize * 0.78).clamp(11.0, 22.0),
+            height: 1.45,
+            color: fg.withValues(alpha: 0.62),
+          )
+        : null;
     return [
       for (var i = 0; i < c.paragraphs.length; i++)
         Padding(
           padding: pad,
-          child: (i == active && chunkText.isNotEmpty) || _flashPara == i
-              ? _paragraph(i, c.paragraphs[i], style, i == active, chunkText)
-              : base[i],
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (showBilingual)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(
+                    _originalChinese!.paragraphs[i],
+                    style: origStyle,
+                  ),
+                ),
+              (i == active && chunkText.isNotEmpty) || _flashPara == i
+                  ? _paragraph(
+                      i,
+                      c.paragraphs[i],
+                      style,
+                      i == active,
+                      chunkText,
+                    )
+                  : base[i],
+            ],
+          ),
         ),
     ];
   }

@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
 import '../core/models.dart';
+import '../translate/glossary.dart';
 
 /// Một cụm từ người dùng dạy thay. [storyUrl] null = mọi truyện; có giá trị =
 /// chỉ truyện đó. So khớp phạm vi bỏ khác biệt vô hại của link (slash cuối,
@@ -50,6 +51,36 @@ class AppDb {
   // dòng trùng.
   static const _createBookmarksSql =
       'CREATE TABLE bookmarks(id INTEGER PRIMARY KEY AUTOINCREMENT, story_url TEXT NOT NULL, chapter_url TEXT NOT NULL, chapter_title TEXT NOT NULL, para_index INTEGER NOT NULL, snippet TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(story_url, chapter_url, para_index))';
+
+  static const _createTranslationsSql =
+      'CREATE TABLE IF NOT EXISTS chapter_translations('
+      'norm_url TEXT NOT NULL, '
+      'engine TEXT NOT NULL, '
+      'title TEXT NOT NULL, '
+      'content TEXT NOT NULL, '
+      'model TEXT, '
+      'updated_at INTEGER NOT NULL, '
+      'PRIMARY KEY(norm_url, engine))';
+
+  static const _createGlossarySql =
+      'CREATE TABLE IF NOT EXISTS glossary('
+      'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+      'source TEXT NOT NULL, '
+      'target TEXT NOT NULL, '
+      'story_url TEXT, '
+      "norm_story TEXT NOT NULL DEFAULT '', "
+      'UNIQUE(source, norm_story))';
+
+  static Future<void> _createTranslationTables(DatabaseExecutor db) async {
+    await db.execute(_createTranslationsSql);
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_tr_updated ON chapter_translations(updated_at)',
+    );
+    await db.execute(_createGlossarySql);
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_glossary_story ON glossary(norm_story)',
+    );
+  }
 
   // URL đã chuẩn hóa của chương (bỏ scheme, slash cuối, fragment, hoa thường
   // host). Cột norm_* được đánh index để tra cứu thay vì quét cả bảng.
@@ -151,7 +182,7 @@ class AppDb {
 
   Future<Database> get database async => _db ??= await openDatabase(
     p.join(await getDatabasesPath(), fileName),
-    version: 9,
+    version: 10,
     onCreate: (db, v) async {
       await db.execute(
         'CREATE TABLE positions(url TEXT PRIMARY KEY, offset REAL NOT NULL, updated_at INTEGER NOT NULL)',
@@ -171,6 +202,7 @@ class AppDb {
       await db.execute(_createBookmarksSql);
       await _addNormColumns(db);
       await _createNormIndexes(db);
+      await _createTranslationTables(db);
     },
     onUpgrade: (db, from, to) async {
       if (from < 7) await db.execute(_createBookmarksSql);
@@ -224,6 +256,9 @@ class AppDb {
         await _addNormColumns(db);
         await _backfillNormColumns(db);
         await _createNormIndexes(db);
+      }
+      if (from < 10) {
+        await _createTranslationTables(db);
       }
     },
   );
@@ -370,6 +405,10 @@ class AppDb {
       'ORDER BY MAX(fetched_at, opened_at) DESC LIMIT ?)',
       [keep],
     );
+    await db.execute(
+      'DELETE FROM chapter_translations WHERE norm_url NOT IN '
+      '(SELECT norm_url FROM chapter_cache WHERE norm_url IS NOT NULL)',
+    );
   }
 
   /// Ghim một chương web: không bị dọn cache, không bị xoá khi "Xoá dữ liệu
@@ -433,6 +472,11 @@ class AppDb {
     await db.delete(
       'chapter_cache',
       where: "url NOT LIKE 'book:%' AND pinned = 0",
+    );
+    await db.execute(
+      "DELETE FROM chapter_translations WHERE norm_url NOT LIKE 'book:%' "
+      'AND norm_url NOT IN '
+      '(SELECT norm_url FROM chapter_cache WHERE norm_url IS NOT NULL)',
     );
   }
 
@@ -522,6 +566,11 @@ class AppDb {
       final ph = List.filled(chunk.length, '?').join(',');
       deleted += await db.delete(
         'chapter_cache',
+        where: 'norm_url IN ($ph)',
+        whereArgs: chunk,
+      );
+      await db.delete(
+        'chapter_translations',
         where: 'norm_url IN ($ph)',
         whereArgs: chunk,
       );
@@ -764,6 +813,11 @@ class AppDb {
           where: 'url LIKE ?',
           whereArgs: ['$key:%'],
         );
+        await db.delete(
+          'chapter_translations',
+          where: 'norm_url LIKE ?',
+          whereArgs: ['$key:%'],
+        );
       }
     }
   }
@@ -810,6 +864,27 @@ class AppDb {
       if (!exists) copied.add(WordFix(f.from, f.to, storyUrl: newStoryUrl));
     }
     if (copied.isNotEmpty) await setWordFixes([...fixes, ...copied]);
+    final oldNorm = normalizeChapterUrl(oldStoryUrl);
+    final newNorm = normalizeChapterUrl(newStoryUrl);
+    if (oldNorm != newNorm) {
+      final oldGlossary = await db.query(
+        'glossary',
+        where: 'norm_story = ?',
+        whereArgs: [oldNorm],
+      );
+      if (oldGlossary.isNotEmpty) {
+        final batch = db.batch();
+        for (final r in oldGlossary) {
+          batch.insert('glossary', {
+            'source': r['source'],
+            'target': r['target'],
+            'story_url': newStoryUrl,
+            'norm_story': newNorm,
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
+        }
+        await batch.commit(noResult: true);
+      }
+    }
   }
 
   // ---- Đánh dấu đoạn (bookmark) ----
@@ -1124,5 +1199,188 @@ class AppDb {
       nextUrl: c.nextUrl,
       prevUrl: c.prevUrl,
     );
+  }
+
+  // ---- Bản dịch chương (chapter_translations) ----
+
+  Future<
+    ({String title, List<String> paragraphs, String? model, int updatedAt})?
+  >
+  getCachedTranslation(String url, {String engine = 'ai'}) async {
+    final db = await database;
+    final rows = await db.query(
+      'chapter_translations',
+      where: 'norm_url = ? AND engine = ?',
+      whereArgs: [normalizeChapterUrl(url), engine],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final r = rows.first;
+    try {
+      return (
+        title: r['title'] as String,
+        paragraphs: List<String>.from(
+          jsonDecode(r['content'] as String) as List,
+        ),
+        model: r['model'] as String?,
+        updatedAt: (r['updated_at'] as num).toInt(),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveTranslation(
+    String url, {
+    required String engine,
+    required String title,
+    required List<String> paragraphs,
+    String? model,
+  }) async {
+    final db = await database;
+    await db.insert('chapter_translations', {
+      'norm_url': normalizeChapterUrl(url),
+      'engine': engine,
+      'title': title,
+      'content': jsonEncode(paragraphs),
+      'model': model,
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> deleteTranslation(String url, {String? engine}) async {
+    final db = await database;
+    final norm = normalizeChapterUrl(url);
+    if (engine == null) {
+      await db.delete(
+        'chapter_translations',
+        where: 'norm_url = ?',
+        whereArgs: [norm],
+      );
+    } else {
+      await db.delete(
+        'chapter_translations',
+        where: 'norm_url = ? AND engine = ?',
+        whereArgs: [norm, engine],
+      );
+    }
+  }
+
+  Future<int> clearTranslationsForStory(String storyUrl) async {
+    final db = await database;
+    final norms = {
+      for (final u in await _storyChapterUrls(db, storyUrl))
+        normalizeChapterUrl(u),
+    }.toList();
+    var deleted = 0;
+    for (var i = 0; i < norms.length; i += _pinQueryBatch) {
+      final end = i + _pinQueryBatch > norms.length
+          ? norms.length
+          : i + _pinQueryBatch;
+      final chunk = norms.sublist(i, end);
+      final ph = List.filled(chunk.length, '?').join(',');
+      deleted += await db.delete(
+        'chapter_translations',
+        where: 'norm_url IN ($ph)',
+        whereArgs: chunk,
+      );
+    }
+    return deleted;
+  }
+
+  // ---- Từ điển tên riêng / thuật ngữ (glossary) ----
+
+  static String _normScope(String? storyUrl) =>
+      (storyUrl == null || storyUrl.trim().isEmpty)
+      ? ''
+      : normalizeChapterUrl(storyUrl);
+
+  Future<List<GlossaryEntry>> getGlossary({
+    String? storyUrl,
+    bool includeGlobal = true,
+  }) async {
+    final db = await database;
+    final norm = _normScope(storyUrl);
+    final List<Map<String, Object?>> rows;
+    if (norm.isEmpty) {
+      rows = includeGlobal
+          ? await db.query('glossary', orderBy: 'LENGTH(source) DESC, id DESC')
+          : const [];
+    } else if (includeGlobal) {
+      rows = await db.query(
+        'glossary',
+        where: "norm_story = ? OR norm_story = ''",
+        whereArgs: [norm],
+        orderBy: "CASE WHEN norm_story = '' THEN 1 ELSE 0 END, LENGTH(source) DESC, id DESC",
+      );
+    } else {
+      rows = await db.query(
+        'glossary',
+        where: 'norm_story = ?',
+        whereArgs: [norm],
+        orderBy: 'LENGTH(source) DESC, id DESC',
+      );
+    }
+    return [
+      for (final r in rows)
+        GlossaryEntry(
+          id: r['id'] as int?,
+          source: r['source'] as String,
+          target: r['target'] as String,
+          storyUrl: (r['story_url'] as String?)?.isEmpty == true
+              ? null
+              : r['story_url'] as String?,
+        ),
+    ];
+  }
+
+  Future<void> upsertGlossary(GlossaryEntry entry) =>
+      upsertGlossaryBatch([entry]);
+
+  Future<void> upsertGlossaryBatch(List<GlossaryEntry> entries) async {
+    if (entries.isEmpty) return;
+    final db = await database;
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      for (final e in entries) {
+        final src = e.source.trim();
+        final dst = e.target.trim();
+        if (src.isEmpty || dst.isEmpty) continue;
+        final scope = e.isGlobal ? null : e.storyUrl!.trim();
+        batch.insert('glossary', {
+          'source': src,
+          'target': dst,
+          'story_url': scope,
+          'norm_story': _normScope(scope),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  Future<void> deleteGlossary(int id) async {
+    final db = await database;
+    await db.delete('glossary', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> clearGlossary({String? storyUrl}) async {
+    final db = await database;
+    if (storyUrl == null) {
+      await db.delete('glossary');
+    } else {
+      await db.delete(
+        'glossary',
+        where: 'norm_story = ?',
+        whereArgs: [_normScope(storyUrl)],
+      );
+    }
+  }
+
+  Future<int> glossaryCount() async {
+    final db = await database;
+    return Sqflite.firstIntValue(
+          await db.rawQuery('SELECT COUNT(*) FROM glossary'),
+        ) ??
+        0;
   }
 }

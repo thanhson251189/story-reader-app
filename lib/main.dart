@@ -12,6 +12,7 @@ import 'fetcher/chapter_prefetcher.dart';
 import 'fetcher/web_fetcher.dart';
 import 'home_screen.dart';
 import 'sources/registry.dart';
+import 'translate/translation_service.dart';
 import 'tts/audio_handler.dart';
 import 'tts/tts_player.dart';
 import 'update/app_updater.dart';
@@ -25,16 +26,19 @@ Future<void> main() async {
     await db.getSetting('appThemeMode'),
   );
   final fetcher = WebFetcher();
+  final translator = TranslationService(db: db);
   final prefetcher = ChapterPrefetcher(
     db: db,
     fetcher: fetcher,
     adapters: repo,
+    translator: translator,
   );
   final player = TtsPlayer(
     db: db,
     fetcher: fetcher,
     adapters: repo,
     prefetcher: prefetcher,
+    translator: translator,
   );
   // Quyền thông báo xin lúc bấm Nghe lần đầu, không xin khi vừa mở app —
   // người dùng chưa biết quyền này để làm gì.
@@ -56,6 +60,7 @@ Future<void> main() async {
         webFetcherProvider.overrideWithValue(fetcher),
         chapterPrefetcherProvider.overrideWithValue(prefetcher),
         ttsPlayerProvider.overrideWithValue(player),
+        translationServiceProvider.overrideWithValue(translator),
       ],
       child: const StoryReaderApp(),
     ),

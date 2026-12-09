@@ -16,6 +16,7 @@ import '../core/models.dart';
 import '../data/app_db.dart';
 import '../fetcher/chapter_prefetcher.dart';
 import '../fetcher/web_fetcher.dart';
+import '../translate/translation_service.dart';
 
 class SpeakChunk {
   final int paraIndex;
@@ -31,6 +32,7 @@ class TtsPlayer extends ChangeNotifier {
   final WebFetcher fetcher;
   final AdapterRepository adapters;
   final ChapterPrefetcher prefetcher;
+  final TranslationService? translator;
 
   List<SpeakChunk> chunks = [];
   int _index = 0;
@@ -92,6 +94,7 @@ class TtsPlayer extends ChangeNotifier {
     required this.fetcher,
     required this.adapters,
     required this.prefetcher,
+    this.translator,
   }) {
     // Phát trong process của app (foreground service mediaPlayback) để
     // Android không chặn âm thanh nền như khi engine TTS tự phát.
@@ -796,10 +799,13 @@ class TtsPlayer extends ChangeNotifier {
     await db.setSetting('lastUrl', url);
     await db.touchLibrary(storyUrl, url);
     unawaited(prefetcher.prefetch(c.nextUrl));
+    final translated = translator == null
+        ? c
+        : await translator!.translateForTts(c, storyUrl: storyUrl);
     // Nghe cũng đọc bản đã sửa từ (cache giữ bản gốc — xem AppDb.fixWords).
     // Dùng URL truyện màn đọc đã truyền, không đoán từ link chương.
-    final fixed = await db.fixWords(c, storyUrl: storyUrl);
-    return (raw: c, fixed: fixed);
+    final fixed = await db.fixWords(translated, storyUrl: storyUrl);
+    return (raw: translated, fixed: fixed);
   }
 
   Future<String> _storyUrlForFix(String chapterUrl, {String? override}) async {

@@ -75,7 +75,7 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
       });
     }
     try {
-      final entries = await _registry.loadIndex();
+      final entries = await _registry.loadIndex(includeBuiltin: true);
       final names = await _registry.nameOverrides();
       if (mounted) {
         setState(() {
@@ -526,6 +526,10 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
         title: Row(
           children: [
             Flexible(child: Text(name)),
+            if (e.url.startsWith('builtin:')) ...[
+              const SizedBox(width: 6),
+              _cnBadge(),
+            ],
             if (e.adult) ...[const SizedBox(width: 6), _adultBadge()],
           ],
         ),
@@ -546,6 +550,24 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [?action, ?menu],
+        ),
+      ),
+    );
+  }
+
+  Widget _cnBadge() {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(
+        color: scheme.tertiaryContainer,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        'CN',
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+          color: scheme.onTertiaryContainer,
+          fontWeight: FontWeight.bold,
         ),
       ),
     );

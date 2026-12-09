@@ -7,6 +7,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import '../adapters/adapter_repository.dart';
 import '../core/models.dart';
 import '../data/app_db.dart';
+import 'builtin_chinese_sources.dart';
 
 class SourceEntry {
   final String id;
@@ -82,6 +83,7 @@ class SourceRegistry {
   static const adultDomainsKey = 'adultDomains';
   static const hideAdultKey = 'hideAdult';
   static const defaultSeededKey = 'defaultSourcesSeeded';
+  static const builtinCnSeededKey = 'builtinCnSourcesSeeded';
 
   /// Danh sách nguồn do bên phát hành app cung cấp. Bản cài mới luôn trỏ về
   /// index mặc định để màn Nguồn truyện có thứ để cài; máy đã lưu registryUrl
@@ -91,9 +93,11 @@ class SourceRegistry {
 
   Future<void> setIndexUrl(String url) => db.setSetting('registryUrl', url);
 
-  Future<List<SourceEntry>> loadIndex() async {
+  Future<List<SourceEntry>> loadIndex({bool includeBuiltin = false}) async {
     final url = await indexUrl();
-    if (url.isEmpty) return [];
+    if (url.isEmpty) {
+      return includeBuiltin ? BuiltinChineseSources.entries : [];
+    }
     String? raw;
     try {
       final res = await http
@@ -110,7 +114,7 @@ class SourceRegistry {
         // cache tốt thì lần mất mạng sau không còn danh sách nguồn nào.
         await db.setSetting('registryIndexCache', raw);
         await _saveAdultDomains(entries);
-        return entries;
+        return includeBuiltin ? _mergeBuiltin(entries) : entries;
       }
       raw = null;
     }
@@ -119,7 +123,16 @@ class SourceRegistry {
         ? const <SourceEntry>[]
         : (parseIndex(cached) ?? const <SourceEntry>[]);
     if (entries.isNotEmpty) await _saveAdultDomains(entries);
-    return entries;
+    return includeBuiltin ? _mergeBuiltin(entries) : entries;
+  }
+
+  static List<SourceEntry> _mergeBuiltin(List<SourceEntry> remote) {
+    final domains = {for (final e in remote) e.domain};
+    return [
+      ...remote,
+      for (final b in BuiltinChineseSources.entries)
+        if (!domains.contains(b.domain)) b,
+    ];
   }
 
   Future<void> _saveAdultDomains(List<SourceEntry> entries) async {
@@ -350,11 +363,20 @@ class SourceRegistry {
   }
 
   Future<void> install(SourceEntry e) async {
-    final res = await http
-        .get(Uri.parse(e.url))
-        .timeout(const Duration(seconds: 15));
-    if (res.statusCode != 200) throw Exception('HTTP ${res.statusCode}');
-    final json = jsonDecode(res.body) as Map<String, dynamic>;
+    final Map<String, dynamic> json;
+    if (e.url.startsWith(BuiltinChineseSources.schemePrefix)) {
+      final builtin = BuiltinChineseSources.jsonById(e.id);
+      if (builtin == null) {
+        throw Exception('Không tìm thấy cấu hình nguồn tích hợp ${e.id}');
+      }
+      json = Map<String, dynamic>.from(builtin);
+    } else {
+      final res = await http
+          .get(Uri.parse(e.url))
+          .timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) throw Exception('HTTP ${res.statusCode}');
+      json = jsonDecode(res.body) as Map<String, dynamic>;
+    }
     adapters.mergeRemote([withBuiltinSearch(SourceAdapter.fromJson(json))]);
     final saved = readSaved(await db.getSetting('installedAdapters'));
     saved[e.id] = json;
@@ -367,7 +389,8 @@ class SourceRegistry {
   /// thường (bỏ 18+ và nguồn đòi app mới hơn) để người mới dùng được ngay;
   /// nếu đã có nguồn thì tự cập nhật các nguồn có bản mới.
   Future<({int installed, int updated})> syncOnStartup() async {
-    final entries = await loadIndex();
+    final useBuiltin = (await indexUrl()) == defaultIndexUrl;
+    final entries = await loadIndex(includeBuiltin: useBuiltin);
     if (entries.isEmpty) return (installed: 0, updated: 0);
     String version;
     try {
@@ -393,6 +416,7 @@ class SourceRegistry {
         }
       }
       if (ok > 0) await db.setSetting(defaultSeededKey, '1');
+      if (useBuiltin && ok > 0) await db.setSetting(builtinCnSeededKey, '1');
       return (installed: ok, updated: 0);
     }
     if (!seeded && adapters.all.isNotEmpty) {
@@ -408,13 +432,26 @@ class SourceRegistry {
         debugPrint('Cập nhật nguồn ${e.domain} lỗi: $err');
       }
     }
-    return (installed: 0, updated: ok);
+    var cnAdded = 0;
+    if (useBuiltin && (await db.getSetting(builtinCnSeededKey)) != '1') {
+      for (final e in BuiltinChineseSources.entries) {
+        if (installed(e.domain) != null) continue;
+        try {
+          await install(e);
+          cnAdded++;
+        } catch (err) {
+          debugPrint('Cài nguồn Trung ${e.domain} lỗi: $err');
+        }
+      }
+      await db.setSetting(builtinCnSeededKey, '1');
+    }
+    return (installed: cnAdded, updated: ok);
   }
 
   /// Cài một chạm tất cả nguồn thường (không 18+, tương thích phiên bản app)
   /// chưa có trong máy — dùng cho nút cài nhanh ở màn trống hoặc màn Nguồn.
   Future<({int installed, List<String> errors})> installDefaultSources() async {
-    final entries = await loadIndex();
+    final entries = await loadIndex(includeBuiltin: true);
     if (entries.isEmpty) {
       return (
         installed: 0,

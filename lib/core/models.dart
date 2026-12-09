@@ -65,6 +65,10 @@ class SourceAdapter {
   final String? paragraphBreak;
   // Luật dọn riêng cho tiêu đề chương (không đụng nội dung).
   final List<Map<String, String>> titleCleanup;
+  // Giữ nguyên thứ tự chương trên trang thay vì sort theo số cuối URL.
+  final bool keepTocOrder;
+  // Gộp các trang tiếp nối cùng chương (kiểu "下一页" trên sudugu520).
+  final bool mergeNextPage;
 
   SourceAdapter({
     required this.domain,
@@ -79,6 +83,8 @@ class SourceAdapter {
     this.loginUrl,
     this.paragraphBreak,
     this.titleCleanup = const [],
+    this.keepTocOrder = false,
+    this.mergeNextPage = false,
   });
 
   factory SourceAdapter.fromJson(Map<String, dynamic> j) => SourceAdapter(
@@ -102,6 +108,8 @@ class SourceAdapter {
     titleCleanup: (j['titleCleanup'] as List? ?? [])
         .map((e) => Map<String, String>.from(e as Map))
         .toList(),
+    keepTocOrder: j['keepTocOrder'] as bool? ?? false,
+    mergeNextPage: j['mergeNextPage'] as bool? ?? false,
   );
 
   SourceAdapter withSearch(String url, Map<String, String> extraSelectors) =>
@@ -118,6 +126,8 @@ class SourceAdapter {
         loginUrl: loginUrl,
         paragraphBreak: paragraphBreak,
         titleCleanup: titleCleanup,
+        keepTocOrder: keepTocOrder,
+        mergeNextPage: mergeNextPage,
       );
 
   bool matches(String url) {

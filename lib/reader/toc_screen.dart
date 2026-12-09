@@ -8,6 +8,7 @@ import '../core/models.dart';
 import '../core/providers.dart';
 import '../fetcher/story_downloader.dart';
 import '../fetcher/web_fetcher.dart';
+import '../translate/cjk_utils.dart';
 import 'reader_screen.dart';
 
 class TocScreen extends ConsumerStatefulWidget {
@@ -67,6 +68,7 @@ class _TocScreenState extends ConsumerState<TocScreen> {
   static const _row = 48.0;
 
   List<ChapterRef> _chapters = [];
+  List<String> _displayTitles = [];
   List<int> _numbers = [];
   Map<String, int> _indexByUrl = {};
   List<int> _view = [];
@@ -172,9 +174,11 @@ class _TocScreenState extends ConsumerState<TocScreen> {
       }
       final cached = await db.getCachedChapterUrls();
       final opened = await db.openedChapterUrls();
+      final displayTitles = await _buildDisplayTitles(chapters);
       if (!mounted) return;
       setState(() {
         _chapters = chapters;
+        _displayTitles = displayTitles;
         _cached = cached.map(TocScreen.normUrl).toSet();
         _opened = opened.map(TocScreen.normUrl).toSet();
         _loading = false;
@@ -201,6 +205,44 @@ class _TocScreenState extends ConsumerState<TocScreen> {
     }
   }
 
+  Future<List<String>> _buildDisplayTitles(List<ChapterRef> chapters) async {
+    final hasCn = chapters.take(5).any((c) => CjkUtils.isChineseShort(c.title));
+    if (!hasCn) return [for (final c in chapters) c.title];
+    final tr = ref.read(translationServiceProvider);
+    final override = await tr.getStoryModeOverride(widget.storyUrl);
+    if (override?.name == 'off') return [for (final c in chapters) c.title];
+    if (override == null) {
+      final settings = await tr.loadSettings();
+      if (!settings.autoChinese || settings.defaultMode.name == 'off') {
+        return [for (final c in chapters) c.title];
+      }
+    }
+    await tr.dict.ensureLoaded();
+    final glossary = await ref
+        .read(appDbProvider)
+        .getGlossary(storyUrl: widget.storyUrl);
+    final storyNames = <String, String>{};
+    final globalNames = <String, String>{};
+    for (final g in glossary) {
+      if (g.isGlobal) {
+        globalNames[g.source] = g.target;
+      } else {
+        storyNames[g.source] = g.target;
+      }
+    }
+    return [
+      for (final c in chapters)
+        CjkUtils.isChineseShort(c.title)
+            ? tr.converter.convertText(
+                c.title,
+                storyNames: storyNames,
+                globalNames: globalNames,
+                normalizeHeading: true,
+              )
+            : c.title,
+    ];
+  }
+
   Future<void> _downloadAhead(int count) async {
     if (count < 0 || count >= 50) {
       // Tải cả truyện hoặc tải gói lớn (50–100 chương) chạy ở StoryDownloader
@@ -214,6 +256,38 @@ class _TocScreenState extends ConsumerState<TocScreen> {
         );
         return;
       }
+      var translateAi = false;
+      final tr = ref.read(translationServiceProvider);
+      final hasCn = _chapters
+          .take(3)
+          .any((c) => CjkUtils.isChineseShort(c.title));
+      if (hasCn) {
+        final s = await tr.loadSettings();
+        if (s.aiConfig.hasKey && mounted) {
+          final pick = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('Tải kèm dịch AI?'),
+              content: const Text(
+                'Truyện tiếng Trung: bạn có muốn AI dịch sẵn các chương khi tải không? '
+                '(Sẽ tốn lượt API theo số chương tải.)',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Chỉ tải gốc'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Tải + Dịch AI'),
+                ),
+              ],
+            ),
+          );
+          if (pick == null || !mounted) return;
+          translateAi = pick;
+        }
+      }
       var started = false;
       final ok = await StoryDownloader.start(
         db: ref.read(appDbProvider),
@@ -222,6 +296,8 @@ class _TocScreenState extends ConsumerState<TocScreen> {
         storyUrl: widget.storyUrl,
         fromChapterUrl: widget.currentChapterUrl,
         maxCount: count < 0 ? null : count,
+        translator: tr,
+        translateWithAi: translateAi,
         onStarted: () {
           started = true;
           if (!mounted) return;
@@ -412,8 +488,12 @@ class _TocScreenState extends ConsumerState<TocScreen> {
     );
   }
 
-  String _label(int i) =>
-      TocScreen.chapterLabel(_chapters[i].title, _numbers[i]);
+  String _label(int i) {
+    final title = i < _displayTitles.length
+        ? _displayTitles[i]
+        : _chapters[i].title;
+    return TocScreen.chapterLabel(title, _numbers[i]);
+  }
 
   void _rebuildView() {
     var idx = List<int>.generate(_chapters.length, (i) => i);

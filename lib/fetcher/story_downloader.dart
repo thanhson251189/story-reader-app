@@ -6,6 +6,7 @@ import '../adapters/adapter_repository.dart';
 import '../core/errors.dart';
 import '../core/models.dart';
 import '../data/app_db.dart';
+import '../translate/translation_service.dart';
 import 'web_fetcher.dart';
 
 /// Trạng thái một lượt tải cả truyện. `message` khác null nghĩa là lượt đã
@@ -66,6 +67,8 @@ class StoryDownloader {
     int? maxCount,
     Duration gap = const Duration(seconds: 5),
     VoidCallback? onStarted,
+    TranslationService? translator,
+    bool translateWithAi = false,
   }) async {
     if (running) return false;
     _starting = true;
@@ -145,7 +148,7 @@ class StoryDownloader {
     while (i < endIdx && !_cancel) {
       final url = toc[i].url;
       try {
-        final cached = await db.getCachedChapter(url);
+        var cached = await db.getCachedChapter(url);
         if (cached == null) {
           final adapter = adapters.forUrl(url);
           if (adapter == null) {
@@ -154,12 +157,17 @@ class StoryDownloader {
           }
           if (fetched > 0 && !await _pause(pace)) break;
           final c = await fetcher.fetchChapter(url, adapter);
-          await db.cacheChapter(await db.fillNav(c));
+          cached = await db.fillNav(c);
+          await db.cacheChapter(cached);
           fetched++;
         } else {
           already++;
         }
         await db.pinChapter(url);
+        if (translateWithAi && translator != null) {
+          await translator.prefetchAiIfNeeded(cached, storyUrl: storyUrl);
+          if (!_cancel) await _pause(const Duration(milliseconds: 600));
+        }
         streak = 0;
         i++;
         covered++;

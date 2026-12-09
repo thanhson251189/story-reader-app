@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../adapters/adapter_repository.dart';
+import '../core/models.dart';
 import '../data/app_db.dart';
+import '../translate/translation_service.dart';
 import 'web_fetcher.dart';
 
 /// Tải trước các chương kế tiếp vào cache, dùng chung cho màn đọc và TTS.
@@ -13,6 +15,7 @@ class ChapterPrefetcher {
   final AppDb db;
   final WebFetcher fetcher;
   final AdapterRepository adapters;
+  final TranslationService? translator;
 
   static const defaultCount = 3;
   static const maxCount = 5;
@@ -25,6 +28,7 @@ class ChapterPrefetcher {
     required this.fetcher,
     required this.adapters,
     this.gap = const Duration(seconds: 5),
+    this.translator,
   });
 
   Future<void> prefetch(String? startUrl) async {
@@ -34,14 +38,21 @@ class ChapterPrefetcher {
     var url = startUrl;
     var fetched = 0;
     for (var i = 0; i < count && url != null && gen == _gen; i++) {
-      if (url.startsWith('book:')) return;
       try {
         final cached = await db.getCachedChapter(url);
         if (gen != _gen) return;
         if (cached != null) {
+          if (i < 2) {
+            await translator?.prefetchAiIfNeeded(
+              cached,
+              storyUrl: storyUrlFromChapter(cached.url),
+            );
+          }
+          if (gen != _gen) return;
           url = cached.nextUrl;
           continue;
         }
+        if (url.startsWith('book:')) return;
         final adapter = adapters.forUrl(url);
         if (adapter == null) return;
         if (fetched > 0) {
@@ -52,10 +63,17 @@ class ChapterPrefetcher {
         if (gen != _gen) return;
         // Ghi cache kèm chương trước/sau suy từ mục lục: nghe đọc tự sang
         // chương kế phụ thuộc nextUrl trong cache.
-        await db.cacheChapter(await db.fillNav(c));
-        debugPrint('Prefetch xong: ${c.title}');
+        final full = await db.fillNav(c);
+        await db.cacheChapter(full);
+        debugPrint('Prefetch xong: ${full.title}');
+        if (i < 2) {
+          await translator?.prefetchAiIfNeeded(
+            full,
+            storyUrl: storyUrlFromChapter(full.url),
+          );
+        }
         fetched++;
-        url = c.nextUrl;
+        url = full.nextUrl;
       } catch (e) {
         debugPrint('Prefetch dừng ở $url: $e');
         return;

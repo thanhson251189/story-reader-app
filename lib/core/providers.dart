@@ -5,6 +5,7 @@ import '../adapters/adapter_repository.dart';
 import '../data/app_db.dart';
 import '../fetcher/chapter_prefetcher.dart';
 import '../fetcher/web_fetcher.dart';
+import '../translate/translation_service.dart';
 import '../tts/tts_player.dart';
 
 final adapterRepoProvider = Provider<AdapterRepository>(
@@ -19,6 +20,9 @@ final chapterPrefetcherProvider = Provider<ChapterPrefetcher>(
 );
 final ttsPlayerProvider = Provider<TtsPlayer>(
   (ref) => throw UnimplementedError(),
+);
+final translationServiceProvider = Provider<TranslationService>(
+  (ref) => TranslationService(db: ref.watch(appDbProvider)),
 );
 
 /// Chế độ giao diện toàn app: 'system' (mặc định), 'light', 'dark'.

@@ -18,17 +18,25 @@ class DataBackup {
   // chèn cột lạ vào bảng cũ; bản mới vẫn đọc được file v1 và tự tính norm.
   static const backupVersion = 2;
 
+  static bool isSensitiveSetting(String key) =>
+      key.startsWith('translateApiKey');
+
   Future<Map<String, dynamic>> export() async {
     final d = await db.database;
+    final settings = await d.query('settings');
     return {
       'app': 'story-reader',
       'backupVersion': backupVersion,
       'exportedAt': DateTime.now().toIso8601String(),
-      'settings': await d.query('settings'),
+      'settings': [
+        for (final s in settings)
+          if (s['key'] is String && !isSensitiveSetting(s['key'] as String)) s,
+      ],
       'library': await d.query('library'),
       'toc': await d.query('toc'),
       'positions': await d.query('positions'),
       'bookmarks': await d.query('bookmarks'),
+      'glossary': await d.query('glossary'),
       'bookCache': await d.query('chapter_cache', where: "url LIKE 'book:%'"),
     };
   }
@@ -86,6 +94,29 @@ class DataBackup {
       }
       await batchBookmarks.commit(noResult: true);
 
+      final batchGlossary = txn.batch();
+      for (final r in (data['glossary'] as List? ?? [])) {
+        final m = Map<String, dynamic>.from(r as Map)..remove('id');
+        final source = m['source'];
+        final target = m['target'];
+        if (source is! String ||
+            source.isEmpty ||
+            target is! String ||
+            target.isEmpty) {
+          continue;
+        }
+        final story = m['story_url'];
+        m['norm_story'] = (story is String && story.isNotEmpty)
+            ? normalizeChapterUrl(story)
+            : '';
+        batchGlossary.insert(
+          'glossary',
+          m,
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
+      await batchGlossary.commit(noResult: true);
+
       await _mergeBookCache(txn, chapters);
     });
     if (chapters.isNotEmpty) await db.pruneChapterCache();
@@ -104,6 +135,7 @@ class DataBackup {
       final key = m['key'];
       final rawVal = m['value'];
       if (key is! String || rawVal == null) continue;
+      if (isSensitiveSetting(key)) continue;
       final incoming = '$rawVal';
       final merged = switch (key) {
         AppDb.wordFixesKey => _mergeWordFixes(existing[key], incoming),

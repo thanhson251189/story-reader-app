@@ -19,6 +19,8 @@ import '../data/app_db.dart';
 import '../data/backup.dart';
 import '../sources/registry.dart';
 import '../sources/sources_screen.dart';
+import '../translate/translation_service.dart';
+import '../translate/translation_settings_screen.dart';
 import '../update/app_updater.dart';
 import 'word_fix_screen.dart';
 
@@ -44,6 +46,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _checkingUpdate = false;
   bool _busy = false; // đang sao lưu / phục hồi
   int _wordFixCount = 0; // số cụm từ sửa lỗi người dùng đã dạy
+  String _translateSummary = 'Hybrid (Convert + AI)';
 
   @override
   void initState() {
@@ -70,6 +73,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             '0') ==
         '1';
     final fixes = await ref.read(appDbProvider).getWordFixes();
+    final tr = await ref.read(translationServiceProvider).loadSettings();
+    final trLabel = !tr.autoChinese
+        ? 'Tắt tự động dịch'
+        : '${TranslationService.modeLabel(tr.defaultMode)}'
+              '${tr.aiConfig.hasKey ? ' · Đã có API Key' : ' · Chưa có API Key'}';
     final themeMode = parseAppThemeMode(
       await ref.read(appDbProvider).getSetting('appThemeMode'),
     );
@@ -83,6 +91,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         _notifyNew = notifyNew;
         _themeMode = themeMode;
         _wordFixCount = fixes.length;
+        _translateSummary = trLabel;
       });
     }
   }
@@ -499,6 +508,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             ),
                           );
                           // Quay lại từ màn quản lý thì đếm có thể đã đổi.
+                          await _load();
+                        },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.translate_outlined),
+                  title: const Text('Công cụ dịch (Trung → Việt)'),
+                  subtitle: Text(_translateSummary),
+                  trailing: const Icon(Icons.arrow_forward),
+                  onTap: _busy
+                      ? null
+                      : () async {
+                          await Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const TranslationSettingsScreen(),
+                            ),
+                          );
                           await _load();
                         },
                 ),

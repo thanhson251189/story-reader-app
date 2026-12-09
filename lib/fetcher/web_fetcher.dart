@@ -65,6 +65,7 @@ class WebFetcher {
     title: title,
     paragraphs: ps,
     nextUrl: n ? abs(n.getAttribute('href')) : null,
+    nextText: n ? n.innerText.trim() : '',
     prevUrl: p ? abs(p.getAttribute('href')) : null
   });
 })()
@@ -88,11 +89,13 @@ class WebFetcher {
     if (u && !seen[u]) { seen[u] = 1; chapters.push({title: a.innerText.trim(), url: u}); }
   });
   const t = q(sel.storyTitle), cov = q(sel.cover), c = q(sel.content);
+  const tocEl = sel.tocLink ? q(sel.tocLink) : null;
   return JSON.stringify({
     url: location.href,
     title: t ? t.innerText.trim() : document.title.split('|')[0].trim(),
     coverUrl: cov ? abs(cov.getAttribute('src')) : null,
     hasContent: !!(c && c.innerText.trim()),
+    tocUrl: tocEl ? abs(tocEl.getAttribute('href')) : null,
     chapters: chapters
   });
 })()
@@ -170,6 +173,28 @@ class WebFetcher {
         prevUrl: c.prevUrl,
       );
 
+  /// Kiểm tra link [nextUrl] có phải trang tiếp theo của cùng chương [currentUrl]
+  /// hay không (dạng `下一页` hoặc `/123-2.html`, `/123_2.html`).
+  static bool isContinuationPage(
+    String currentUrl,
+    String? nextUrl, {
+    String? nextText,
+  }) {
+    if (nextUrl == null || nextUrl.isEmpty) return false;
+    final t = (nextText ?? '').trim();
+    if (t.contains('下一页') || t.contains('下一頁')) return true;
+    final curPath = Uri.tryParse(currentUrl)?.path ?? '';
+    final nextPath = Uri.tryParse(nextUrl)?.path ?? '';
+    final baseMatch = RegExp(r'^(.+?)(?:[-_]\d+)?(\.[^./]+)?$')
+        .firstMatch(curPath);
+    final nextMatch = RegExp(r'^(.+?)[-_](\d+)(\.[^./]+)?$')
+        .firstMatch(nextPath);
+    if (baseMatch != null && nextMatch != null) {
+      return baseMatch.group(1) == nextMatch.group(1);
+    }
+    return false;
+  }
+
   /// [maxTries] là số lần đọc lại DOM khi trang chưa ra nội dung (trang render
   /// bằng JS cần chờ). Dò nhận diện trang (Khám phá/dán link) dùng số nhỏ để
   /// không bắt người dùng đợi cả chục giây trên trang không có nội dung.
@@ -190,8 +215,51 @@ class WebFetcher {
         debugPrint('API chương lỗi, đọc bằng WebView $url: $e');
       }
     }
-    final map = await _fetch(url, chapterJs(adapter), maxTries: maxTries);
-    return cleanChapter(ChapterContent.fromJson(map), adapter);
+    final firstMap = await _fetch(url, chapterJs(adapter), maxTries: maxTries);
+    var first = cleanChapter(ChapterContent.fromJson(firstMap), adapter);
+    if (!adapter.mergeNextPage) return first;
+
+    var curUrl = first.url;
+    var nextUrl = first.nextUrl;
+    var nextText = firstMap['nextText'] as String?;
+    final mergedParagraphs = <String>[...first.paragraphs];
+    final visited = <String>{normalizeChapterUrl(curUrl)};
+
+    for (var page = 0; page < 10; page++) {
+      if (!isContinuationPage(curUrl, nextUrl, nextText: nextText)) break;
+      final normNext = normalizeChapterUrl(nextUrl!);
+      if (!visited.add(normNext)) break;
+      try {
+        final map = await _fetch(
+          nextUrl,
+          chapterJs(adapter),
+          maxTries: maxTries,
+        );
+        final nextPart = cleanChapter(ChapterContent.fromJson(map), adapter);
+        final paras = nextPart.paragraphs;
+        if (paras.isNotEmpty) {
+          // Bỏ dòng tiêu đề lặp ở đầu trang phụ nếu trùng tiêu đề trang đầu.
+          final skipFirst =
+              first.title.isNotEmpty &&
+              paras.first.trim() == first.title.trim();
+          mergedParagraphs.addAll(skipFirst ? paras.skip(1) : paras);
+        }
+        curUrl = nextPart.url;
+        nextUrl = nextPart.nextUrl;
+        nextText = map['nextText'] as String?;
+      } catch (e) {
+        debugPrint('Gộp trang phụ lỗi $nextUrl: $e');
+        break;
+      }
+    }
+
+    return ChapterContent(
+      url: first.url,
+      title: first.title,
+      paragraphs: mergedParagraphs,
+      nextUrl: nextUrl,
+      prevUrl: first.prevUrl,
+    );
   }
 
   Future<NovelInfo> fetchStory(
@@ -232,12 +300,125 @@ class WebFetcher {
       url,
       storyJs(adapter),
       // Trang đơn (wikisource) không có danh sách chương nhưng vẫn có nội dung;
-      // chỉ coi là chặn bot khi cả chương lẫn nội dung đều trống.
+      // trang giới thiệu (piaotia) có tocUrl dẫn sang trang mục lục.
       ok: (m) =>
-          (m['chapters'] as List? ?? []).isNotEmpty || m['hasContent'] == true,
+          (m['chapters'] as List? ?? []).isNotEmpty ||
+          m['hasContent'] == true ||
+          (m['tocUrl'] as String? ?? '').isNotEmpty,
       maxTries: maxTries,
     );
-    return parseStory(map);
+    var info = parseStory(map, keepOrder: adapter.keepTocOrder);
+    final tocUrl = map['tocUrl'] as String?;
+    if (info.chapters.isEmpty &&
+        tocUrl != null &&
+        tocUrl.isNotEmpty &&
+        !sameChapterUrl(tocUrl, url)) {
+      final tocMap = await _fetch(
+        tocUrl,
+        storyJs(adapter),
+        ok: (m) => (m['chapters'] as List? ?? []).isNotEmpty,
+        maxTries: maxTries,
+      );
+      final tocInfo = parseStory(tocMap, keepOrder: adapter.keepTocOrder);
+      if (tocInfo.chapters.isNotEmpty) {
+        info = NovelInfo(
+          title: info.title.isNotEmpty ? info.title : tocInfo.title,
+          coverUrl: info.coverUrl ?? tocInfo.coverUrl,
+          chapters: tocInfo.chapters,
+          tocComplete: tocInfo.tocComplete,
+        );
+      }
+    }
+    if (info.chapters.isEmpty && adapter.selectors['tocPostUrl'] != null) {
+      final posted = await _fetchTocPostViaWebView(
+        url,
+        adapter.selectors['tocPostUrl']!,
+      );
+      if (posted.isNotEmpty) {
+        info = NovelInfo(
+          title: info.title,
+          coverUrl: info.coverUrl,
+          chapters: posted,
+          tocComplete: true,
+        );
+      }
+    }
+    return info;
+  }
+
+  /// Lấy danh sách chương từ API POST trong ngữ cảnh WebView (dùng cho ixdzs8.com
+  /// khi mục lục tải động bằng POST /novel/clist với `bid`).
+  Future<List<ChapterRef>> _fetchTocPostViaWebView(
+    String storyUrl,
+    String postPath,
+  ) async {
+    final bidMatch = RegExp(r'/read/(\d+)').firstMatch(storyUrl);
+    if (bidMatch == null) return const [];
+    final bid = bidMatch.group(1)!;
+    final completer = Completer<List<ChapterRef>>();
+    var done = false;
+    HeadlessInAppWebView? wv;
+    final timer = Timer(const Duration(seconds: 25), () {
+      if (!done) {
+        done = true;
+        completer.complete(const []);
+      }
+    });
+    wv = HeadlessInAppWebView(
+      initialUrlRequest: URLRequest(url: WebUri(storyUrl)),
+      initialSettings: settings,
+      onLoadStop: (controller, _) async {
+        if (done) return;
+        try {
+          final res = await controller.callAsyncJavaScript(
+            functionBody:
+                '''
+              const r = await fetch('$postPath', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                body: 'bid=$bid'
+              });
+              return await r.text();
+            ''',
+          );
+          final raw = res?.value?.toString() ?? '';
+          final decoded = jsonDecode(raw);
+          final list = (decoded is Map ? decoded['data'] : null) as List? ?? [];
+          final out = <ChapterRef>[];
+          for (final item in list.whereType<Map>()) {
+            if ('${item['ctype'] ?? '0'}' != '0') continue;
+            final order = item['ordernum']?.toString() ?? '';
+            final title = (item['title']?.toString() ?? '').trim();
+            if (order.isEmpty || title.isEmpty) continue;
+            out.add(
+              ChapterRef(
+                title: title,
+                url: 'https://ixdzs8.com/read/$bid/p$order.html',
+              ),
+            );
+          }
+          if (!done) {
+            done = true;
+            completer.complete(out);
+          }
+        } catch (_) {
+          if (!done) {
+            done = true;
+            completer.complete(const []);
+          }
+        }
+      },
+    );
+    try {
+      await wv.run();
+      return await completer.future;
+    } finally {
+      done = true;
+      timer.cancel();
+      try {
+        await wv.dispose();
+      } catch (_) {}
+    }
   }
 
   /// Chỉ lấy mục lục qua API JSON (HTTP thuần, không WebView). Dùng cho tác
@@ -742,12 +923,15 @@ class WebFetcher {
     return max > 500 ? 500 : max;
   }
 
-  static NovelInfo parseStory(Map<String, dynamic> map) {
+  static NovelInfo parseStory(
+    Map<String, dynamic> map, {
+    bool keepOrder = false,
+  }) {
     final info = NovelInfo.fromJson(map);
     return NovelInfo(
       title: info.title,
       coverUrl: info.coverUrl,
-      chapters: sortChapters(info.chapters),
+      chapters: keepOrder ? info.chapters : sortChapters(info.chapters),
     );
   }
 
