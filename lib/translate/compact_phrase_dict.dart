@@ -62,14 +62,21 @@ class CompactPhraseDict {
     return CompactPhraseDict.fromMap(map);
   }
 
+  static final RegExp _sepRe = RegExp(r'[/¦]');
+
   static String _normalizeValue(String rawVal) {
+    final trimmed = rawVal.trim();
+    if (trimmed.isEmpty) return '';
+    // Dấu `/` hoặc `¦` đứng đầu đánh dấu "bỏ qua mặc định, giữ nghĩa phụ phía sau".
+    final leadingOmit = trimmed.startsWith('/') || trimmed.startsWith('¦');
     final seen = <String>{};
     final parts = <String>[];
-    for (final part in rawVal.split('/')) {
+    for (final part in trimmed.split(_sepRe)) {
       final t = part.trim();
       if (t.isNotEmpty && seen.add(t)) parts.add(t);
     }
-    return parts.join('/');
+    if (parts.isEmpty) return '';
+    return leadingOmit ? '/${parts.join('/')}' : parts.join('/');
   }
 
   static Map<String, String> _parseLines(String raw) {
@@ -180,21 +187,27 @@ class CompactPhraseDict {
   }
 
   /// Tra nghĩa đầu tiên cho cụm [key] bằng tìm kiếm nhị phân. Trả null nếu không có.
+  /// Trả `''` nếu từ có dấu `/` hoặc `¦` ở đầu (mặc định bỏ qua khi dịch).
   String? lookup(String key) {
     final raw = lookupRaw(key);
     if (raw == null) return null;
-    final slash = raw.indexOf('/');
-    return slash < 0 ? raw : raw.substring(0, slash);
+    if (raw.isEmpty) return '';
+    final sepIdx = raw.indexOf(_sepRe);
+    if (sepIdx < 0) return raw;
+    return sepIdx == 0 ? '' : raw.substring(0, sepIdx).trim();
   }
 
-  /// Trả về toàn bộ danh sách các nghĩa ngăn cách bởi `/` của [key].
+  /// Trả về toàn bộ danh sách các nghĩa ngăn cách bởi `/` hoặc `¦` của [key].
   List<String> lookupAll(String key) {
     final raw = lookupRaw(key);
     if (raw == null || raw.isEmpty) return const [];
-    return [
-      for (final part in raw.split('/'))
-        if (part.isNotEmpty) part,
-    ];
+    final seen = <String>{};
+    final out = <String>[];
+    for (final part in raw.split(_sepRe)) {
+      final t = part.trim();
+      if (t.isNotEmpty && seen.add(t)) out.add(t);
+    }
+    return out;
   }
 
   /// Tra chuỗi nghĩa thô (`nghĩa1/nghĩa2/...`) cho [key].

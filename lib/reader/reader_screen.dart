@@ -2142,6 +2142,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                             elevation: 0,
                             scrolledUnderElevation: 0,
                             foregroundColor: fg,
+                            titleSpacing: 0,
                             // AppBar nền trong suốt mặc định suy ra Brightness.dark
                             // và ép icon trắng; truyền lại style theo nền đọc.
                             systemOverlayStyle: overlayStyle,
@@ -2165,6 +2166,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                           Text(
                                             chapterLine,
                                             maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
                                             style: const TextStyle(
                                               fontSize: 12,
                                               fontWeight: FontWeight.w600,
@@ -2187,6 +2189,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                       _translateEngine != 'none'))
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                  ),
+                                  constraints: const BoxConstraints(
+                                    minWidth: 34,
+                                    minHeight: 40,
+                                  ),
                                   icon: _aiTranslating
                                       ? const SizedBox(
                                           width: 18,
@@ -2204,6 +2213,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                               if (c != null)
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                  ),
+                                  constraints: const BoxConstraints(
+                                    minWidth: 34,
+                                    minHeight: 40,
+                                  ),
                                   icon: const Icon(Icons.search),
                                   onPressed: _loading ? null : _openSearch,
                                   tooltip: 'Tìm trong chương',
@@ -2211,6 +2227,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                               if (c != null)
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                  ),
+                                  constraints: const BoxConstraints(
+                                    minWidth: 34,
+                                    minHeight: 40,
+                                  ),
                                   icon: const Icon(Icons.text_fields),
                                   onPressed: _openSettings,
                                   tooltip: 'Cỡ chữ & giao diện',
@@ -2218,6 +2241,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                               if (c != null)
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                  ),
+                                  constraints: const BoxConstraints(
+                                    minWidth: 34,
+                                    minHeight: 40,
+                                  ),
                                   icon: const Icon(Icons.list),
                                   onPressed: _openToc,
                                   tooltip: 'Mục lục',
@@ -2225,6 +2255,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                               if (c != null && !c.url.startsWith('book:'))
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                  ),
+                                  constraints: const BoxConstraints(
+                                    minWidth: 34,
+                                    minHeight: 40,
+                                  ),
                                   icon: _addingToLib
                                       ? const SizedBox(
                                           width: 20,
@@ -2246,6 +2283,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                       : 'Thêm vào thư viện',
                                 ),
                               PopupMenuButton<String>(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                ),
                                 tooltip: _player.sleepAt != null
                                     ? 'Hẹn giờ đang chạy'
                                     : 'Tuỳ chọn',

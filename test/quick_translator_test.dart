@@ -86,5 +86,65 @@ void main() {
       expect(alts, ['Đạo hữu thân mến', 'đạo hữu', 'bạn đạo']);
       // Chú ý: khử trùng chính xác theo chuỗi (viết hoa khác nhau được giữ riêng).
     });
+
+    test('xử lý dấu ¦, lọc hư từ trước VietPhrase 1 chữ và bỏ "của" cuối câu', () {
+      final parsed = CompactPhraseDict.fromText(
+        '了=¦liễu¦rồi\n'
+        '一上一下=lúc lên lúc xuống¦một trên một dưới\n',
+      );
+      expect(parsed.lookup('了'), '');
+      expect(parsed.lookupAll('了'), ['liễu', 'rồi']);
+      expect(parsed.lookup('一上一下'), 'lúc lên lúc xuống');
+      expect(parsed.lookupAll('一上一下'), [
+        'lúc lên lúc xuống',
+        'một trên một dưới',
+      ]);
+
+      // Mô phỏng cache .sorted cũ vẫn còn raw `¦liễu¦rồi`.
+      final legacyCache = CompactPhraseDict.fromMap(const {
+        '了': '¦liễu¦rồi',
+        '到': 'đến',
+        '吗': 'sao',
+        '着': 'trứ',
+        '一定': 'nhất định',
+        '能': 'có thể',
+        '过': 'qua',
+        '飞剑': 'phi kiếm',
+        '韩立': 'Hàn Lập',
+      });
+      expect(legacyCache.lookup('了'), '');
+      expect(legacyCache.lookupAll('了'), ['liễu', 'rồi']);
+
+      final eng = VietPhraseEngine(
+        DictManager(
+          phienAmOverride: const {
+            '到': 'đáo',
+            '了': 'liễu',
+            '吗': 'ma',
+            '看': 'nhìn',
+            '着': 'trứ',
+            '的': 'đích',
+          },
+          coreOverride: CompactPhraseDict.empty,
+          vietPhraseOverride: legacyCache,
+        ),
+      );
+
+      final gotLine = eng.convertText('到了吗？', filterParticles: true);
+      expect(gotLine, 'Đến sao?');
+      expect(gotLine, isNot(contains('¦')));
+      expect(gotLine, isNot(contains('liễu')));
+
+      // Kể cả khi tắt lọc hư từ, `¦liễu¦rồi` có dấu dẫn đầu vẫn không ra chữ `liễu`.
+      expect(eng.convertText('到了吗？', filterParticles: false), 'Đến sao?');
+
+      // `着=trứ` trong VietPhrase 1 chữ phải bị lọc khi bật lọc hư từ.
+      expect(eng.convertText('看着', filterParticles: true), 'Nhìn');
+
+      // Chữ `的` cuối câu không có danh từ theo sau không được biến thành "của".
+      expect(eng.convertText('一定能过的。'), 'Nhất định có thể qua.');
+      // `A 的 B` vẫn đảo ngữ bình thường.
+      expect(eng.convertText('韩立的飞剑'), 'Phi kiếm của Hàn Lập');
+    });
   });
 }

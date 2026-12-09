@@ -192,20 +192,20 @@ class VietPhraseEngine {
       }
 
       // 4. Rơi về cụm 1 chữ (VietPhrase 1 chữ / Core 1 chữ / Phiên âm + lọc hư từ).
+      if (filterParticles && _ignoredParticleRunes.contains(r)) {
+        i += 1;
+        continue;
+      }
+
       final single = String.fromCharCode(r);
       final singleVal =
           dict.vietPhrase.lookup(single) ?? dict.core.lookup(single);
       if (singleVal != null) {
         if (invertDe && r == 0x7684 /* 的 */ ) {
           tokens.add(_deMarker);
-        } else {
+        } else if (singleVal.isNotEmpty) {
           tokens.add(singleVal);
         }
-        i += 1;
-        continue;
-      }
-
-      if (filterParticles && _ignoredParticleRunes.contains(r)) {
         i += 1;
         continue;
       }
@@ -247,7 +247,8 @@ class VietPhraseEngine {
           work.replaceRange(left.$1, right.$2 + 1, [replacement]);
           i = left.$1;
         } else {
-          work[i] = 'của';
+          // Chữ `的` cuối vế câu không có danh từ theo sau là trợ từ ngữ khí, bỏ đi.
+          work[i] = right == null ? '' : 'của';
         }
       }
     }
