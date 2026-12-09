@@ -94,43 +94,70 @@ class _NoopPrefetcher extends ChapterPrefetcher {
   Future<void> prefetch(String? startUrl) async {}
 }
 
+Future<void> _pumpReader(
+  WidgetTester tester, {
+  String readerTheme = 'light',
+  ThemeData? appTheme,
+  EdgeInsets padding = EdgeInsets.zero,
+}) async {
+  tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+    const MethodChannel('story_reader/volume_keys'),
+    (call) async => null,
+  );
+
+  final db = _MemDb();
+  db.settings['readerTheme'] = readerTheme;
+  const url = 'https://x.test/truyen/c1';
+  db.cache[url] = ChapterContent(
+    url: url,
+    title: 'Chương 1: Khởi đầu',
+    paragraphs: const [
+      'Đoạn văn thứ nhất đủ dài để kiểm tra chiều rộng không thay đổi khi ẩn thanh công cụ.',
+      'Đoạn văn thứ hai nằm ngay bên dưới.',
+      'Đoạn văn thứ ba.',
+    ],
+  );
+
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        appDbProvider.overrideWithValue(db),
+        ttsPlayerProvider.overrideWithValue(_FakeTtsPlayer()),
+        chapterPrefetcherProvider.overrideWithValue(_NoopPrefetcher()),
+        adapterRepoProvider.overrideWithValue(AdapterRepository([])),
+        webFetcherProvider.overrideWithValue(WebFetcher()),
+      ],
+      child: MaterialApp(
+        theme: appTheme,
+        navigatorObservers: [routeObserver],
+        home: Builder(
+          builder: (context) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(padding: padding),
+            child: const ReaderScreen(url: url),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+AnnotatedRegion<SystemUiOverlayStyle> _outerOverlayRegion(WidgetTester tester) {
+  final finder = find.descendant(
+    of: find.byType(ReaderScreen),
+    matching: find.ancestor(
+      of: find.byType(Scaffold),
+      matching: find.byType(AnnotatedRegion<SystemUiOverlayStyle>),
+    ),
+  );
+  return tester.widget<AnnotatedRegion<SystemUiOverlayStyle>>(finder);
+}
+
 void main() {
   testWidgets(
     'Ẩn/hiện thanh công cụ không làm dịch chuyển hay co giãn nội dung đọc',
     (tester) async {
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel('story_reader/volume_keys'),
-        (call) async => null,
-      );
-
-      final db = _MemDb();
-      const url = 'https://x.test/truyen/c1';
-      db.cache[url] = ChapterContent(
-        url: url,
-        title: 'Chương 1: Khởi đầu',
-        paragraphs: const [
-          'Đoạn văn thứ nhất đủ dài để kiểm tra chiều rộng không thay đổi khi ẩn thanh công cụ.',
-          'Đoạn văn thứ hai nằm ngay bên dưới.',
-          'Đoạn văn thứ ba.',
-        ],
-      );
-
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            appDbProvider.overrideWithValue(db),
-            ttsPlayerProvider.overrideWithValue(_FakeTtsPlayer()),
-            chapterPrefetcherProvider.overrideWithValue(_NoopPrefetcher()),
-            adapterRepoProvider.overrideWithValue(AdapterRepository([])),
-            webFetcherProvider.overrideWithValue(WebFetcher()),
-          ],
-          child: MaterialApp(
-            navigatorObservers: [routeObserver],
-            home: const ReaderScreen(url: url),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
+      await _pumpReader(tester);
 
       final paraFinder = find.textContaining('Đoạn văn thứ nhất');
       final posVisible = tester.getTopLeft(paraFinder);
@@ -154,6 +181,95 @@ void main() {
       final sizeShownAgain = tester.getSize(paraFinder);
       expect(posShownAgain, equals(posVisible));
       expect(sizeShownAgain, equals(sizeVisible));
+    },
+  );
+
+  for (final entry in <String, Color>{
+    'sepia': const Color(0xFFF4ECD8),
+    'light': const Color(0xFFFAF7F2),
+  }.entries) {
+    testWidgets(
+      'Nền đọc ${entry.key} giữ icon thanh trạng thái tối và nền che khi ẩn/hiện thanh trên',
+      (tester) async {
+        await _pumpReader(
+          tester,
+          readerTheme: entry.key,
+          appTheme: ThemeData.dark(),
+          padding: const EdgeInsets.only(top: 36),
+        );
+
+        final appBar = tester.widget<AppBar>(find.byType(AppBar));
+        expect(appBar.systemOverlayStyle?.statusBarColor, Colors.transparent);
+        expect(
+          appBar.systemOverlayStyle?.statusBarIconBrightness,
+          Brightness.dark,
+        );
+        expect(
+          appBar.systemOverlayStyle?.statusBarBrightness,
+          Brightness.light,
+        );
+
+        final outerBefore = _outerOverlayRegion(tester);
+        expect(outerBefore.value.statusBarColor, Colors.transparent);
+        expect(outerBefore.value.statusBarIconBrightness, Brightness.dark);
+        expect(outerBefore.value.statusBarBrightness, Brightness.light);
+
+        await tester.tap(find.textContaining('Đoạn văn thứ hai'));
+        await tester.pumpAndSettle();
+
+        final outerAfter = _outerOverlayRegion(tester);
+        expect(outerAfter.value.statusBarColor, Colors.transparent);
+        expect(outerAfter.value.statusBarIconBrightness, Brightness.dark);
+        expect(outerAfter.value.statusBarBrightness, Brightness.light);
+
+        final statusBgFinder = find.byKey(const Key('reader_status_bar_bg'));
+        expect(statusBgFinder, findsOneWidget);
+        expect(tester.getSize(statusBgFinder).height, 36);
+        final statusBg = tester.widget<AnimatedContainer>(statusBgFinder);
+        expect((statusBg.decoration as BoxDecoration?)?.color, entry.value);
+      },
+    );
+  }
+
+  testWidgets(
+    'Nền đọc dark giữ icon thanh trạng thái sáng và nền che khi ẩn/hiện thanh trên',
+    (tester) async {
+      await _pumpReader(
+        tester,
+        readerTheme: 'dark',
+        appTheme: ThemeData.light(),
+        padding: const EdgeInsets.only(top: 36),
+      );
+
+      final appBar = tester.widget<AppBar>(find.byType(AppBar));
+      expect(appBar.systemOverlayStyle?.statusBarColor, Colors.transparent);
+      expect(
+        appBar.systemOverlayStyle?.statusBarIconBrightness,
+        Brightness.light,
+      );
+      expect(appBar.systemOverlayStyle?.statusBarBrightness, Brightness.dark);
+
+      final outerBefore = _outerOverlayRegion(tester);
+      expect(outerBefore.value.statusBarColor, Colors.transparent);
+      expect(outerBefore.value.statusBarIconBrightness, Brightness.light);
+      expect(outerBefore.value.statusBarBrightness, Brightness.dark);
+
+      await tester.tap(find.textContaining('Đoạn văn thứ hai'));
+      await tester.pumpAndSettle();
+
+      final outerAfter = _outerOverlayRegion(tester);
+      expect(outerAfter.value.statusBarColor, Colors.transparent);
+      expect(outerAfter.value.statusBarIconBrightness, Brightness.light);
+      expect(outerAfter.value.statusBarBrightness, Brightness.dark);
+
+      final statusBgFinder = find.byKey(const Key('reader_status_bar_bg'));
+      expect(statusBgFinder, findsOneWidget);
+      expect(tester.getSize(statusBgFinder).height, 36);
+      final statusBg = tester.widget<AnimatedContainer>(statusBgFinder);
+      expect(
+        (statusBg.decoration as BoxDecoration?)?.color,
+        const Color(0xFF121212),
+      );
     },
   );
 }
