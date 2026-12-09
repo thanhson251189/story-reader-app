@@ -29,13 +29,13 @@ class CompactPhraseDict {
     return _maxLenByFirstUnit[firstCodeUnit];
   }
 
-  /// Xây từ điển nhỏ trực tiếp trong RAM (cho test hoặc từ điển core).
+  /// Xây từ điển nhỏ trực tiếp trong RAM (cho test, từ điển core hoặc Pronouns).
   factory CompactPhraseDict.fromMap(Map<String, String> entries) {
     if (entries.isEmpty) return empty;
     final encoded = <(Uint8List key, Uint8List val)>[];
     for (final e in entries.entries) {
       final k = e.key.trim();
-      final v = e.value.trim();
+      final v = _normalizeValue(e.value);
       if (k.isEmpty || v.isEmpty) continue;
       encoded.add((
         Uint8List.fromList(utf8.encode(k)),
@@ -56,12 +56,23 @@ class CompactPhraseDict {
     return _buildFromSortedBytes(builder.takeBytes());
   }
 
-  /// Biên dịch file `key=val1/val2` sang file nhị phân dòng `key\tval\n` đã sắp xếp.
-  static Future<int> compileToSortedFile(String inputPath, String outputPath) =>
-      Isolate.run(() => _compileSync(inputPath, outputPath));
+  /// Xây từ điển trực tiếp từ chuỗi văn bản `key=val1/val2` (dành cho file nhỏ).
+  factory CompactPhraseDict.fromText(String raw) {
+    final map = _parseLines(raw);
+    return CompactPhraseDict.fromMap(map);
+  }
 
-  static int _compileSync(String inputPath, String outputPath) {
-    final raw = File(inputPath).readAsStringSync();
+  static String _normalizeValue(String rawVal) {
+    final seen = <String>{};
+    final parts = <String>[];
+    for (final part in rawVal.split('/')) {
+      final t = part.trim();
+      if (t.isNotEmpty && seen.add(t)) parts.add(t);
+    }
+    return parts.join('/');
+  }
+
+  static Map<String, String> _parseLines(String raw) {
     final clean = raw.startsWith('\uFEFF') ? raw.substring(1) : raw;
     final dedup = <String, String>{};
     for (final line in clean.split(RegExp(r'\r?\n'))) {
@@ -74,13 +85,20 @@ class CompactPhraseDict {
       final eq = trimmed.indexOf('=');
       if (eq <= 0) continue;
       final key = trimmed.substring(0, eq).trim();
-      var val = trimmed.substring(eq + 1).trim();
+      final val = _normalizeValue(trimmed.substring(eq + 1));
       if (key.isEmpty || val.isEmpty) continue;
-      final slash = val.indexOf('/');
-      if (slash > 0) val = val.substring(0, slash).trim();
-      if (val.isEmpty) continue;
       dedup[key] = val;
     }
+    return dedup;
+  }
+
+  /// Biên dịch file `key=val1/val2` sang file nhị phân dòng `key\tval\n` đã sắp xếp.
+  static Future<int> compileToSortedFile(String inputPath, String outputPath) =>
+      Isolate.run(() => _compileSync(inputPath, outputPath));
+
+  static int _compileSync(String inputPath, String outputPath) {
+    final raw = File(inputPath).readAsStringSync();
+    final dedup = _parseLines(raw);
 
     final items = <(Uint8List key, Uint8List val)>[
       for (final e in dedup.entries)
@@ -161,8 +179,26 @@ class CompactPhraseDict {
     return CompactPhraseDict._(bytes, finalStarts, maxLens);
   }
 
-  /// Tra nghĩa tiếng Việt cho cụm [key] bằng tìm kiếm nhị phân. Trả null nếu không có.
+  /// Tra nghĩa đầu tiên cho cụm [key] bằng tìm kiếm nhị phân. Trả null nếu không có.
   String? lookup(String key) {
+    final raw = lookupRaw(key);
+    if (raw == null) return null;
+    final slash = raw.indexOf('/');
+    return slash < 0 ? raw : raw.substring(0, slash);
+  }
+
+  /// Trả về toàn bộ danh sách các nghĩa ngăn cách bởi `/` của [key].
+  List<String> lookupAll(String key) {
+    final raw = lookupRaw(key);
+    if (raw == null || raw.isEmpty) return const [];
+    return [
+      for (final part in raw.split('/'))
+        if (part.isNotEmpty) part,
+    ];
+  }
+
+  /// Tra chuỗi nghĩa thô (`nghĩa1/nghĩa2/...`) cho [key].
+  String? lookupRaw(String key) {
     if (_lineStarts.isEmpty || key.isEmpty) return null;
     final target = utf8.encode(key);
     var lo = 0;

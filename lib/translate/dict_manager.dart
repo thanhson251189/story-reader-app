@@ -8,29 +8,45 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'compact_phrase_dict.dart';
+import 'luat_nhan.dart';
 
 class DictStatus {
   final int phienAmCount;
   final int coreCount;
+  final int pronounsCount;
+  final int luatNhanCount;
   final int vietPhraseCount;
+  final int communityNamesCount;
   final int vietPhraseBytes;
 
   const DictStatus({
     required this.phienAmCount,
     required this.coreCount,
+    required this.pronounsCount,
+    required this.luatNhanCount,
     required this.vietPhraseCount,
+    required this.communityNamesCount,
     required this.vietPhraseBytes,
   });
 
   bool get hasFullVietPhrase => vietPhraseCount > 0;
+  bool get hasFullPack => vietPhraseCount > 0 || communityNamesCount > 0;
 }
 
-/// Quản lý các lớp từ điển offline cho công cụ Convert (Hán-Việt, Tiên hiệp cốt lõi,
-/// và bộ VietPhrase cộng đồng tải về hoặc nhập từ máy).
+/// Quản lý các lớp từ điển offline chuẩn QuickTranslator:
+/// Hán-Việt, Đại từ (Pronouns), Luật Nhân, Tiên hiệp core, VietPhrase và Names cộng đồng.
 class DictManager {
   static const vietPhraseUrls = [
     'https://raw.githubusercontent.com/duongden/script-vietphrase-translator/main/Vietphrase.txt',
     'https://raw.githubusercontent.com/rfcclub/VietphraseHTML/master/VietphraseMixHTML/data/VietPhrase.txt',
+  ];
+  static const luatNhanUrls = [
+    'https://raw.githubusercontent.com/truyencuatui/VietPhrase/master/LuatNhan.txt',
+    'https://raw.githubusercontent.com/rfcclub/VietphraseHTML/master/VietphraseMixHTML/data/LuatNhan.txt',
+  ];
+  static const communityNamesUrls = [
+    'https://raw.githubusercontent.com/duongden/script-vietphrase-translator/main/Names.txt',
+    'https://raw.githubusercontent.com/rfcclub/VietphraseHTML/master/VietphraseMixHTML/data/Names.txt',
   ];
 
   final String? baseDirOverride;
@@ -38,7 +54,10 @@ class DictManager {
 
   Map<String, String> _phienAm = const {};
   CompactPhraseDict _core = CompactPhraseDict.empty;
+  CompactPhraseDict _pronouns = CompactPhraseDict.empty;
   CompactPhraseDict _vietPhrase = CompactPhraseDict.empty;
+  CompactPhraseDict _communityNames = CompactPhraseDict.empty;
+  LuatNhanEngine _luatNhan = LuatNhanEngine.empty;
   int _vietPhraseBytes = 0;
   bool _loaded = false;
   Future<void>? _loadingFuture;
@@ -48,26 +67,41 @@ class DictManager {
     this.client,
     Map<String, String>? phienAmOverride,
     CompactPhraseDict? coreOverride,
+    CompactPhraseDict? pronounsOverride,
     CompactPhraseDict? vietPhraseOverride,
+    CompactPhraseDict? communityNamesOverride,
+    LuatNhanEngine? luatNhanOverride,
   }) {
     if (phienAmOverride != null ||
         coreOverride != null ||
-        vietPhraseOverride != null) {
+        pronounsOverride != null ||
+        vietPhraseOverride != null ||
+        communityNamesOverride != null ||
+        luatNhanOverride != null) {
       _phienAm = phienAmOverride ?? const {};
       _core = coreOverride ?? CompactPhraseDict.empty;
+      _pronouns = pronounsOverride ?? CompactPhraseDict.empty;
       _vietPhrase = vietPhraseOverride ?? CompactPhraseDict.empty;
+      _communityNames = communityNamesOverride ?? CompactPhraseDict.empty;
+      _luatNhan = luatNhanOverride ?? LuatNhanEngine.empty;
       _loaded = true;
     }
   }
 
   Map<String, String> get phienAm => _phienAm;
   CompactPhraseDict get core => _core;
+  CompactPhraseDict get pronouns => _pronouns;
   CompactPhraseDict get vietPhrase => _vietPhrase;
+  CompactPhraseDict get communityNames => _communityNames;
+  LuatNhanEngine get luatNhan => _luatNhan;
 
   DictStatus get status => DictStatus(
     phienAmCount: _phienAm.length,
     coreCount: _core.entryCount,
+    pronounsCount: _pronouns.entryCount,
+    luatNhanCount: _luatNhan.ruleCount,
     vietPhraseCount: _vietPhrase.entryCount,
+    communityNamesCount: _communityNames.entryCount,
     vietPhraseBytes: _vietPhraseBytes,
   );
 
@@ -80,8 +114,17 @@ class DictManager {
   Future<String> _vietPhraseSortedPath() async =>
       p.join(await _dictDir(), 'vietphrase.sorted');
 
+  Future<String> _communityNamesSortedPath() async =>
+      p.join(await _dictDir(), 'community_names.sorted');
+
+  Future<String> _pronounsSortedPath() async =>
+      p.join(await _dictDir(), 'pronouns.sorted');
+
   Future<String> _customPhienAmPath() async =>
       p.join(await _dictDir(), 'phien_am_custom.txt');
+
+  Future<String> _customLuatNhanPath() async =>
+      p.join(await _dictDir(), 'luat_nhan_custom.txt');
 
   Future<void> ensureLoaded() {
     if (_loaded) return Future.value();
@@ -93,7 +136,10 @@ class DictManager {
   Future<void> _loadAll() async {
     await _loadPhienAm();
     await _loadCore();
+    await _loadPronouns();
+    await _loadLuatNhan();
     await _reloadVietPhrase();
+    await _reloadCommunityNames();
     _loaded = true;
   }
 
@@ -119,10 +165,52 @@ class DictManager {
   Future<void> _loadCore() async {
     try {
       final raw = await rootBundle.loadString('assets/dict/xianxia_core.txt');
-      _core = CompactPhraseDict.fromMap(_parseKeyValMap(raw));
+      _core = CompactPhraseDict.fromText(raw);
     } catch (e) {
       debugPrint('Không nạp được assets/dict/xianxia_core.txt: $e');
       _core = CompactPhraseDict.empty;
+    }
+  }
+
+  Future<void> _loadPronouns() async {
+    try {
+      final customPath = await _pronounsSortedPath();
+      if (await File(customPath).exists()) {
+        _pronouns = await CompactPhraseDict.loadFromSortedFile(customPath);
+        if (_pronouns.entryCount > 0) return;
+      }
+    } catch (_) {}
+
+    try {
+      final data = await rootBundle.load('assets/dict/pronouns.txt.gz');
+      final decoded = gzip.decode(data.buffer.asUint8List());
+      _pronouns = CompactPhraseDict.fromText(
+        utf8.decode(decoded, allowMalformed: true),
+      );
+    } catch (e) {
+      debugPrint('Không nạp được assets/dict/pronouns.txt.gz: $e');
+      _pronouns = CompactPhraseDict.empty;
+    }
+  }
+
+  Future<void> _loadLuatNhan() async {
+    try {
+      final custom = File(await _customLuatNhanPath());
+      if (await custom.exists()) {
+        _luatNhan = LuatNhanEngine.parse(await custom.readAsString());
+        if (_luatNhan.ruleCount > 0) return;
+      }
+    } catch (_) {}
+
+    try {
+      final data = await rootBundle.load('assets/dict/luat_nhan.txt.gz');
+      final decoded = gzip.decode(data.buffer.asUint8List());
+      _luatNhan = LuatNhanEngine.parse(
+        utf8.decode(decoded, allowMalformed: true),
+      );
+    } catch (e) {
+      debugPrint('Không nạp được assets/dict/luat_nhan.txt.gz: $e');
+      _luatNhan = LuatNhanEngine.empty;
     }
   }
 
@@ -144,88 +232,177 @@ class DictManager {
     }
   }
 
-  /// Tải bộ `VietPhrase.txt` cộng đồng từ GitHub, biên dịch sang dạng tối ưu RAM.
-  Future<int> downloadCommunityVietPhrase({
+  Future<void> _reloadCommunityNames() async {
+    try {
+      final path = await _communityNamesSortedPath();
+      if (!await File(path).exists()) {
+        _communityNames = CompactPhraseDict.empty;
+        return;
+      }
+      _communityNames = await CompactPhraseDict.loadFromSortedFile(path);
+    } catch (e) {
+      debugPrint('Lỗi nạp Names cộng đồng: $e');
+      _communityNames = CompactPhraseDict.empty;
+    }
+  }
+
+  /// Tải trọn bộ QuickTranslator cộng đồng: VietPhrase (~24MB) + Luật Nhân (7k) + Names (~5MB).
+  Future<({int vietPhrase, int luatNhan, int names})>
+  downloadQuickTranslatorPack({
     void Function(double? progress, String status)? onProgress,
   }) async {
     final dir = Directory(await _dictDir());
     await dir.create(recursive: true);
-    final rawTmp = File(p.join(dir.path, 'vietphrase_download.tmp'));
     final httpClient = client ?? http.Client();
     final ownsClient = client == null;
     try {
-      Object? lastErr;
-      var downloaded = false;
-      for (final url in vietPhraseUrls) {
-        try {
-          onProgress?.call(0, 'Đang kết nối máy chủ từ điển...');
-          final req = http.Request('GET', Uri.parse(url));
-          final res = await httpClient
-              .send(req)
-              .timeout(const Duration(seconds: 30));
-          if (res.statusCode != 200) {
-            throw Exception('HTTP ${res.statusCode}');
-          }
-          final total = res.contentLength ?? 0;
-          var received = 0;
-          final sink = rawTmp.openWrite();
-          try {
-            await for (final chunk in res.stream) {
-              sink.add(chunk);
-              received += chunk.length;
-              final mb = (received / (1024 * 1024)).toStringAsFixed(1);
-              if (total > 0) {
-                onProgress?.call(
-                  (received / total).clamp(0.0, 0.9),
-                  'Đang tải VietPhrase ($mb MB)...',
-                );
-              } else {
-                onProgress?.call(null, 'Đang tải VietPhrase ($mb MB)...');
-              }
-            }
-          } finally {
-            await sink.close();
-          }
-          if (await rawTmp.length() > 100000) {
-            downloaded = true;
-            break;
-          }
-        } catch (e) {
-          lastErr = e;
-        }
-      }
-      if (!downloaded) {
-        throw Exception('Không tải được bộ VietPhrase: $lastErr');
-      }
-      onProgress?.call(0.92, 'Đang biên dịch từ điển (vài giây)...');
-      final sortedPath = await _vietPhraseSortedPath();
-      final count = await CompactPhraseDict.compileToSortedFile(
-        rawTmp.path,
-        sortedPath,
+      final vpTmp = File(p.join(dir.path, 'vp_dl.tmp'));
+      await _downloadFirstValid(
+        httpClient,
+        vietPhraseUrls,
+        vpTmp,
+        minBytes: 100000,
+        label: 'VietPhrase',
+        onProgress: (pVal, msg) =>
+            onProgress?.call(pVal == null ? null : pVal * 0.65, msg),
+      );
+      onProgress?.call(0.68, 'Đang biên dịch VietPhrase...');
+      final vpCount = await CompactPhraseDict.compileToSortedFile(
+        vpTmp.path,
+        await _vietPhraseSortedPath(),
       );
       await _reloadVietPhrase();
-      onProgress?.call(1.0, 'Hoàn tất ($count cụm từ)');
-      return count;
-    } finally {
-      if (await rawTmp.exists()) {
-        await rawTmp.delete().catchError((_) => rawTmp);
+      await _safeDelete(vpTmp);
+
+      var lnCount = _luatNhan.ruleCount;
+      final lnTmp = File(p.join(dir.path, 'ln_dl.tmp'));
+      try {
+        await _downloadFirstValid(
+          httpClient,
+          luatNhanUrls,
+          lnTmp,
+          minBytes: 2000,
+          label: 'Luật Nhân',
+          onProgress: (pVal, msg) =>
+              onProgress?.call(pVal == null ? null : 0.70 + pVal * 0.1, msg),
+        );
+        lnCount = await importLuatNhanFile(lnTmp.path);
+      } catch (e) {
+        debugPrint('Tải Luật Nhân mở rộng bỏ qua: $e');
+      } finally {
+        await _safeDelete(lnTmp);
       }
+
+      var namesCount = _communityNames.entryCount;
+      final namesTmp = File(p.join(dir.path, 'names_dl.tmp'));
+      try {
+        await _downloadFirstValid(
+          httpClient,
+          communityNamesUrls,
+          namesTmp,
+          minBytes: 10000,
+          label: 'Names cộng đồng',
+          onProgress: (pVal, msg) =>
+              onProgress?.call(pVal == null ? null : 0.80 + pVal * 0.15, msg),
+        );
+        onProgress?.call(0.96, 'Đang biên dịch Names...');
+        namesCount = await importCommunityNamesFile(namesTmp.path);
+      } catch (e) {
+        debugPrint('Tải Names cộng đồng bỏ qua: $e');
+      } finally {
+        await _safeDelete(namesTmp);
+      }
+
+      onProgress?.call(
+        1.0,
+        'Xong: VietPhrase $vpCount · Luật Nhân $lnCount · Names $namesCount',
+      );
+      return (vietPhrase: vpCount, luatNhan: lnCount, names: namesCount);
+    } finally {
       if (ownsClient) httpClient.close();
     }
   }
 
-  /// Nhập file `VietPhrase.txt` có sẵn từ máy người dùng.
+  Future<int> downloadCommunityVietPhrase({
+    void Function(double? progress, String status)? onProgress,
+  }) async {
+    final res = await downloadQuickTranslatorPack(onProgress: onProgress);
+    return res.vietPhrase;
+  }
+
+  Future<void> _downloadFirstValid(
+    http.Client httpClient,
+    List<String> urls,
+    File dest, {
+    required int minBytes,
+    required String label,
+    void Function(double? progress, String status)? onProgress,
+  }) async {
+    Object? lastErr;
+    for (final url in urls) {
+      try {
+        onProgress?.call(0, 'Đang kết nối tải $label...');
+        final res = await httpClient
+            .send(http.Request('GET', Uri.parse(url)))
+            .timeout(const Duration(seconds: 30));
+        if (res.statusCode != 200) throw Exception('HTTP ${res.statusCode}');
+        final total = res.contentLength ?? 0;
+        var received = 0;
+        final sink = dest.openWrite();
+        try {
+          await for (final chunk in res.stream) {
+            sink.add(chunk);
+            received += chunk.length;
+            final mb = (received / (1024 * 1024)).toStringAsFixed(1);
+            onProgress?.call(
+              total > 0 ? (received / total).clamp(0.0, 1.0) : null,
+              'Đang tải $label ($mb MB)...',
+            );
+          }
+        } finally {
+          await sink.close();
+        }
+        if (await dest.length() >= minBytes) return;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw Exception('Không tải được $label: $lastErr');
+  }
+
+  Future<void> _safeDelete(File f) async {
+    if (await f.exists()) {
+      await f.delete().catchError((_) => f);
+    }
+  }
+
   Future<int> importVietPhraseFile(String inputPath) async {
-    final sortedPath = await _vietPhraseSortedPath();
     final count = await CompactPhraseDict.compileToSortedFile(
       inputPath,
-      sortedPath,
+      await _vietPhraseSortedPath(),
     );
     await _reloadVietPhrase();
     return count;
   }
 
-  /// Nhập file `ChinesePhienAmWords.txt` tuỳ chỉnh từ máy người dùng.
+  Future<int> importCommunityNamesFile(String inputPath) async {
+    final count = await CompactPhraseDict.compileToSortedFile(
+      inputPath,
+      await _communityNamesSortedPath(),
+    );
+    await _reloadCommunityNames();
+    return count;
+  }
+
+  Future<int> importPronounsFile(String inputPath) async {
+    final count = await CompactPhraseDict.compileToSortedFile(
+      inputPath,
+      await _pronounsSortedPath(),
+    );
+    await _loadPronouns();
+    return count;
+  }
+
   Future<int> importPhienAmFile(String inputPath) async {
     final raw = await File(inputPath).readAsString();
     final parsed = _parseKeyValMap(raw);
@@ -237,11 +414,29 @@ class DictManager {
     return parsed.length;
   }
 
+  Future<int> importLuatNhanFile(String inputPath) async {
+    final raw = await File(inputPath).readAsString();
+    final engine = LuatNhanEngine.parse(raw);
+    if (engine.ruleCount == 0) {
+      throw const FormatException('Không đọc được mẫu Luật Nhân nào');
+    }
+    final dst = File(await _customLuatNhanPath());
+    await dst.parent.create(recursive: true);
+    await dst.writeAsString(raw);
+    _luatNhan = engine;
+    return engine.ruleCount;
+  }
+
   Future<void> removeDownloadedVietPhrase() async {
-    final f = File(await _vietPhraseSortedPath());
-    if (await f.exists()) await f.delete();
+    await _safeDelete(File(await _vietPhraseSortedPath()));
+    await _safeDelete(File(await _communityNamesSortedPath()));
+    await _safeDelete(File(await _customLuatNhanPath()));
+    await _safeDelete(File(await _pronounsSortedPath()));
     _vietPhrase = CompactPhraseDict.empty;
+    _communityNames = CompactPhraseDict.empty;
     _vietPhraseBytes = 0;
+    await _loadLuatNhan();
+    await _loadPronouns();
   }
 
   static Map<String, String> _parseKeyValMap(String raw) {

@@ -310,12 +310,18 @@ Future<bool> showQuickTranslateSheet(
     storyNames: storyNames,
     globalNames: globalNames,
   );
+  final alternatives = svc.converter.alternativeMeanings(
+    selectedText,
+    storyNames: storyNames,
+    globalNames: globalNames,
+  );
   final hanViet = svc.converter.hanVietBreakdown(selectedText);
   if (!context.mounted) return false;
 
   var addedGlossary = false;
   await showModalBottomSheet<void>(
     context: context,
+    isScrollControlled: true,
     builder: (ctx) => SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
@@ -341,6 +347,35 @@ Future<bool> showQuickTranslateSheet(
               Text(
                 'Hán-Việt: $hanViet',
                 style: Theme.of(ctx).textTheme.bodySmall,
+              ),
+            ],
+            if (alternatives.length > 1) ...[
+              const SizedBox(height: 12),
+              Text(
+                'Chọn nghĩa khác (chạm để lưu cho truyện này):',
+                style: Theme.of(ctx).textTheme.labelMedium,
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  for (final alt in alternatives.take(8))
+                    ActionChip(
+                      label: Text(alt),
+                      onPressed: () async {
+                        await db.upsertGlossary(
+                          GlossaryEntry(
+                            source: selectedText.trim(),
+                            target: alt,
+                            storyUrl: storyUrl,
+                          ),
+                        );
+                        addedGlossary = true;
+                        if (ctx.mounted) Navigator.pop(ctx);
+                      },
+                    ),
+                ],
               ),
             ],
             const SizedBox(height: 16),

@@ -20,6 +20,8 @@ class TranslationSettingsScreen extends ConsumerStatefulWidget {
       _TranslationSettingsScreenState();
 }
 
+enum _DictFileKind { vietPhrase, luatNhan, pronouns, phienAm }
+
 class _TranslationSettingsScreenState
     extends ConsumerState<TranslationSettingsScreen> {
   bool _loading = true;
@@ -27,6 +29,8 @@ class _TranslationSettingsScreenState
   TranslationMode _defaultMode = TranslationMode.hybrid;
   bool _bilingual = false;
   bool _invertDe = true;
+  bool _useLuatNhan = true;
+  bool _filterParticles = true;
 
   AiProvider _provider = AiProvider.gemini;
   TranslateStyle _style = TranslateStyle.xianxia;
@@ -73,6 +77,8 @@ class _TranslationSettingsScreenState
       _defaultMode = s.defaultMode;
       _bilingual = s.bilingual;
       _invertDe = s.invertDe;
+      _useLuatNhan = s.useLuatNhan;
+      _filterParticles = s.filterParticles;
       _provider = s.aiConfig.provider;
       _style = s.aiConfig.style;
       _apiKeyCtrl.text = s.aiConfig.apiKey;
@@ -163,7 +169,7 @@ class _TranslationSettingsScreenState
     });
     try {
       final svc = ref.read(translationServiceProvider);
-      final count = await svc.dict.downloadCommunityVietPhrase(
+      final res = await svc.dict.downloadQuickTranslatorPack(
         onProgress: (p, msg) {
           if (!mounted) return;
           setState(() {
@@ -175,7 +181,8 @@ class _TranslationSettingsScreenState
       if (!mounted) return;
       setState(() {
         _dictStatus = svc.dict.status;
-        _dictStatusMsg = 'Đã cài xong bộ VietPhrase ($count cụm từ)';
+        _dictStatusMsg =
+            'Đã cài bộ QuickTranslator: VietPhrase ${res.vietPhrase} · Luật Nhân ${res.luatNhan} · Names ${res.names}';
       });
     } catch (e) {
       if (!mounted) return;
@@ -185,7 +192,7 @@ class _TranslationSettingsScreenState
     }
   }
 
-  Future<void> _importDictFile({required bool isPhienAm}) async {
+  Future<void> _importDictFile(_DictFileKind kind) async {
     try {
       final picked = await FilePicker.pickFile(type: FileType.any);
       final path = picked?.path;
@@ -196,15 +203,28 @@ class _TranslationSettingsScreenState
         _dictStatusMsg = 'Đang xử lý file từ điển...';
       });
       final svc = ref.read(translationServiceProvider);
-      final count = isPhienAm
-          ? await svc.dict.importPhienAmFile(path)
-          : await svc.dict.importVietPhraseFile(path);
+      final (count, label) = switch (kind) {
+        _DictFileKind.vietPhrase => (
+          await svc.dict.importVietPhraseFile(path),
+          'VietPhrase',
+        ),
+        _DictFileKind.luatNhan => (
+          await svc.dict.importLuatNhanFile(path),
+          'Luật Nhân',
+        ),
+        _DictFileKind.pronouns => (
+          await svc.dict.importPronounsFile(path),
+          'Đại từ (Pronouns)',
+        ),
+        _DictFileKind.phienAm => (
+          await svc.dict.importPhienAmFile(path),
+          'Phiên âm',
+        ),
+      };
       if (!mounted) return;
       setState(() {
         _dictStatus = svc.dict.status;
-        _dictStatusMsg = isPhienAm
-            ? 'Đã nhập Phiên âm ($count chữ)'
-            : 'Đã nhập VietPhrase ($count cụm từ)';
+        _dictStatusMsg = 'Đã nhập $label ($count mục)';
       });
     } catch (e) {
       if (!mounted) return;
@@ -466,18 +486,21 @@ class _TranslationSettingsScreenState
                   ),
                 ),
 
-                _section('Convert Offline (VietPhrase & Hán-Việt)'),
+                _section('Convert Offline (Chuẩn QuickTranslator)'),
                 Card(
                   margin: const EdgeInsets.symmetric(horizontal: 12),
                   child: Column(
                     children: [
                       ListTile(
                         leading: const Icon(Icons.menu_book_outlined),
-                        title: const Text('Từ điển tích hợp & VietPhrase'),
+                        title: const Text('Từ điển QuickTranslator & Hán-Việt'),
                         subtitle: Text(
                           'Hán-Việt: ${_dictStatus?.phienAmCount ?? 0} chữ · '
-                          'Tiên hiệp core: ${_dictStatus?.coreCount ?? 0} cụm\n'
-                          'VietPhrase đầy đủ: ${_dictStatus?.hasFullVietPhrase == true ? '${_dictStatus!.vietPhraseCount} cụm' : 'Chưa tải (dùng core + Hán-Việt)'}',
+                          'Đại từ: ${_dictStatus?.pronounsCount ?? 0} · '
+                          'Luật Nhân: ${_dictStatus?.luatNhanCount ?? 0}\n'
+                          'Tiên hiệp core: ${_dictStatus?.coreCount ?? 0} · '
+                          'VietPhrase: ${_dictStatus?.hasFullVietPhrase == true ? '${_dictStatus!.vietPhraseCount} cụm' : 'Chưa tải'} · '
+                          'Names: ${_dictStatus?.communityNamesCount ?? 0}',
                         ),
                       ),
                       if (_downloadingDict)
@@ -520,25 +543,42 @@ class _TranslationSettingsScreenState
                                   : _downloadVietPhrase,
                               icon: const Icon(Icons.download_outlined),
                               label: Text(
-                                _dictStatus?.hasFullVietPhrase == true
-                                    ? 'Cập nhật VietPhrase (~24MB)'
-                                    : 'Tải VietPhrase đầy đủ (~24MB)',
+                                _dictStatus?.hasFullPack == true
+                                    ? 'Cập nhật gói QuickTranslator'
+                                    : 'Tải gói QuickTranslator (~30MB)',
                               ),
                             ),
                             OutlinedButton.icon(
                               onPressed: _downloadingDict
                                   ? null
-                                  : () => _importDictFile(isPhienAm: false),
+                                  : () => _importDictFile(
+                                      _DictFileKind.vietPhrase,
+                                    ),
                               icon: const Icon(Icons.folder_open_outlined),
                               label: const Text('Nhập VietPhrase.txt'),
                             ),
                             OutlinedButton(
                               onPressed: _downloadingDict
                                   ? null
-                                  : () => _importDictFile(isPhienAm: true),
+                                  : () =>
+                                        _importDictFile(_DictFileKind.luatNhan),
+                              child: const Text('Nhập LuatNhan.txt'),
+                            ),
+                            OutlinedButton(
+                              onPressed: _downloadingDict
+                                  ? null
+                                  : () =>
+                                        _importDictFile(_DictFileKind.pronouns),
+                              child: const Text('Nhập Pronouns.txt'),
+                            ),
+                            OutlinedButton(
+                              onPressed: _downloadingDict
+                                  ? null
+                                  : () =>
+                                        _importDictFile(_DictFileKind.phienAm),
                               child: const Text('Nhập PhienAm.txt'),
                             ),
-                            if (_dictStatus?.hasFullVietPhrase == true)
+                            if (_dictStatus?.hasFullPack == true)
                               TextButton(
                                 onPressed: _downloadingDict
                                     ? null
@@ -551,16 +591,45 @@ class _TranslationSettingsScreenState
                                         if (!mounted) return;
                                         setState(() {
                                           _dictStatus = svc.dict.status;
-                                          _dictStatusMsg =
-                                              'Đã xoá bộ VietPhrase đã tải';
+                                          _dictStatusMsg = 'Đã xoá gói tải thêm, giữ từ điển tích hợp';
                                         });
                                       },
-                                child: const Text('Xoá VietPhrase'),
+                                child: const Text('Xoá gói đã tải'),
                               ),
                           ],
                         ),
                       ),
                       const Divider(height: 1),
+                      SwitchListTile(
+                        title: const Text(
+                          'Áp dụng Luật Nhân (QuickTranslator)',
+                        ),
+                        subtitle: const Text(
+                          'Đảo cấu trúc câu ("在...面前", "对...说", "...大人") cho tự nhiên hơn',
+                        ),
+                        value: _useLuatNhan,
+                        onChanged: (v) async {
+                          setState(() => _useLuatNhan = v);
+                          await db.setSetting(
+                            TranslationService.keyUseLuatNhan,
+                            v ? '1' : '0',
+                          );
+                        },
+                      ),
+                      SwitchListTile(
+                        title: const Text('Lọc hư từ thừa (了, 着, 地, 得)'),
+                        subtitle: const Text(
+                          'Bỏ các trợ từ dư thừa để đọc và nghe TTS không bị dính chữ "liễu/trứ"',
+                        ),
+                        value: _filterParticles,
+                        onChanged: (v) async {
+                          setState(() => _filterParticles = v);
+                          await db.setSetting(
+                            TranslationService.keyFilterParticles,
+                            v ? '1' : '0',
+                          );
+                        },
+                      ),
                       SwitchListTile(
                         title: const Text('Đảo ngữ cơ bản (chữ "的")'),
                         subtitle: const Text(

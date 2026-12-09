@@ -17,6 +17,8 @@ class TranslationSettings {
   final TranslationMode defaultMode;
   final bool bilingual;
   final bool invertDe;
+  final bool useLuatNhan;
+  final bool filterParticles;
   final AiConfig aiConfig;
 
   const TranslationSettings({
@@ -24,6 +26,8 @@ class TranslationSettings {
     required this.defaultMode,
     required this.bilingual,
     required this.invertDe,
+    required this.useLuatNhan,
+    required this.filterParticles,
     required this.aiConfig,
   });
 }
@@ -52,6 +56,8 @@ class TranslationService {
   static const keyDefaultMode = 'translateDefaultMode';
   static const keyBilingual = 'translateBilingual';
   static const keyInvertDe = 'translateInvertDe';
+  static const keyUseLuatNhan = 'translateUseLuatNhan';
+  static const keyFilterParticles = 'translateFilterParticles';
   static const keyProvider = 'translateProvider';
   static const keyApiGemini = 'translateApiKeyGemini';
   static const keyApiDeepSeek = 'translateApiKeyDeepSeek';
@@ -132,6 +138,9 @@ class TranslationService {
     final defaultMode = parseMode(await db.getSetting(keyDefaultMode));
     final bilingual = (await db.getSetting(keyBilingual) ?? '0') == '1';
     final invertDe = (await db.getSetting(keyInvertDe) ?? '1') == '1';
+    final useLuatNhan = (await db.getSetting(keyUseLuatNhan) ?? '1') == '1';
+    final filterParticles =
+        (await db.getSetting(keyFilterParticles) ?? '1') == '1';
     final provider = parseProvider(await db.getSetting(keyProvider));
     final style = parseStyle(await db.getSetting(keyStyle));
     final customPrompt = await db.getSetting(keyCustomPrompt) ?? '';
@@ -167,6 +176,8 @@ class TranslationService {
       defaultMode: defaultMode,
       bilingual: bilingual,
       invertDe: invertDe,
+      useLuatNhan: useLuatNhan,
+      filterParticles: filterParticles,
       aiConfig: AiConfig(
         provider: provider,
         apiKey: apiKey,
@@ -245,6 +256,8 @@ class TranslationService {
       raw,
       glossary: glossary,
       invertDe: resolved.settings.invertDe,
+      useLuatNhan: resolved.settings.useLuatNhan,
+      filterParticles: resolved.settings.filterParticles,
     );
     final wantAi =
         (mode == TranslationMode.ai || mode == TranslationMode.hybrid) &&
@@ -336,6 +349,8 @@ class TranslationService {
       raw,
       glossary: glossary,
       invertDe: resolved.settings.invertDe,
+      useLuatNhan: resolved.settings.useLuatNhan,
+      filterParticles: resolved.settings.filterParticles,
     );
   }
 
@@ -384,10 +399,17 @@ class TranslationService {
         storyNames[g.source] = g.target;
       }
     }
+    final invertDe = (await db.getSetting(keyInvertDe) ?? '1') == '1';
+    final useLuatNhan = (await db.getSetting(keyUseLuatNhan) ?? '1') == '1';
+    final filterParticles =
+        (await db.getSetting(keyFilterParticles) ?? '1') == '1';
     return converter.convertText(
       title,
       storyNames: storyNames,
       globalNames: globalNames,
+      invertDe: invertDe,
+      useLuatNhan: useLuatNhan,
+      filterParticles: filterParticles,
       normalizeHeading: true,
     );
   }

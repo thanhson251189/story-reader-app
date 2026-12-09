@@ -3,8 +3,9 @@ import 'cjk_utils.dart';
 import 'dict_manager.dart';
 import 'glossary.dart';
 
-/// Bộ máy Convert Offline (VietPhrase + Hán-Việt + Glossary + đảo ngữ `的` cơ bản).
-/// Chạy đồng bộ cực nhanh (~10–20ms/chương), giữ nguyên số lượng đoạn 1-1.
+/// Bộ máy Convert Offline chuẩn QuickTranslator:
+/// Names -> Luật Nhân -> Đại từ (Pronouns) -> VietPhrase -> Core -> Hán-Việt
+/// + lọc hư từ thừa (`了`, `着`, `地`, `得`) + đảo ngữ `的` cơ bản.
 class VietPhraseEngine {
   final DictManager dict;
 
@@ -12,12 +13,23 @@ class VietPhraseEngine {
 
   static const _fallbackMaxNameLen = 24;
 
+  // Các trợ từ cấu trúc/thì thường gây đọc ngang hoặc dư âm ("liễu", "trứ") khi
+  // rơi xuống Phiên Âm đơn lẻ (tương đương IgnoredChinesePhrases trong QT).
+  static const _ignoredParticleRunes = <int>{
+    0x4E86, // 了
+    0x7740, // 着
+    0x5730, // 地 (trợ từ trạng ngữ khi không ghép thành cụm)
+    0x5F97, // 得 (trợ từ bổ ngữ khi đứng đơn)
+  };
+
   /// Dịch một chuỗi tiếng Trung sang văn bản Convert tiếng Việt.
   String convertText(
     String input, {
     Map<String, String> storyNames = const {},
     Map<String, String> globalNames = const {},
     bool invertDe = true,
+    bool useLuatNhan = true,
+    bool filterParticles = true,
     bool capitalize = true,
     bool normalizeHeading = false,
   }) {
@@ -26,7 +38,6 @@ class VietPhraseEngine {
     if (normalizeHeading) {
       text = CjkUtils.normalizeChapterHeading(text);
     }
-    // Nếu không còn ký tự Hán nào sau chuẩn hoá heading thì chỉ dọn dấu câu.
     if (CjkUtils.stats(text).cjk == 0) {
       return capitalize
           ? CjkUtils.normalizePunctuation(
@@ -39,8 +50,61 @@ class VietPhraseEngine {
     final maxStoryLen = _maxRuneLen(storyNames);
     final maxGlobalLen = _maxRuneLen(globalNames);
     final runes = text.runes.toList(growable: false);
-    final tokens = <String>[];
 
+    ({String val, int len})? matchUserName(int pos) {
+      final avail = runes.length - pos;
+      final maxLen = (maxStoryLen > maxGlobalLen ? maxStoryLen : maxGlobalLen)
+          .clamp(0, avail);
+      for (var len = maxLen; len >= 1; len--) {
+        final sub = String.fromCharCodes(runes, pos, pos + len);
+        final hit =
+            (len <= maxStoryLen ? storyNames[sub] : null) ??
+            (len <= maxGlobalLen ? globalNames[sub] : null);
+        if (hit != null) return (val: hit, len: len);
+      }
+      return null;
+    }
+
+    ({String val, int len})? matchCommunityEntity(int pos) {
+      final avail = runes.length - pos;
+      final firstUnit = String.fromCharCode(runes[pos]).codeUnitAt(0);
+      final cnMax = dict.communityNames.maxRuneLenForFirstUnit(firstUnit);
+      final pnMax = dict.pronouns.maxRuneLenForFirstUnit(firstUnit);
+      final maxLen = (cnMax > pnMax ? cnMax : pnMax).clamp(0, avail);
+      for (var len = maxLen; len >= 1; len--) {
+        final sub = String.fromCharCodes(runes, pos, pos + len);
+        final hit =
+            (len <= cnMax ? dict.communityNames.lookup(sub) : null) ??
+            (len <= pnMax ? dict.pronouns.lookup(sub) : null);
+        if (hit != null) return (val: hit, len: len);
+      }
+      return null;
+    }
+
+    ({String val, int len})? matchAnyEntity(int pos) {
+      final u = matchUserName(pos);
+      final c = matchCommunityEntity(pos);
+      if (u != null && (c == null || u.len >= c.len)) return u;
+      return c ?? u;
+    }
+
+    ({String val, int len})? matchPhrase(int pos) {
+      final avail = runes.length - pos;
+      final firstUnit = String.fromCharCode(runes[pos]).codeUnitAt(0);
+      final vpMax = dict.vietPhrase.maxRuneLenForFirstUnit(firstUnit);
+      final coreMax = dict.core.maxRuneLenForFirstUnit(firstUnit);
+      final maxLen = (vpMax > coreMax ? vpMax : coreMax).clamp(0, avail);
+      for (var len = maxLen; len >= 2; len--) {
+        final sub = String.fromCharCodes(runes, pos, pos + len);
+        final hit =
+            (len <= vpMax ? dict.vietPhrase.lookup(sub) : null) ??
+            (len <= coreMax ? dict.core.lookup(sub) : null);
+        if (hit != null) return (val: hit, len: len);
+      }
+      return null;
+    }
+
+    final tokens = <String>[];
     var i = 0;
     while (i < runes.length) {
       final r = runes[i];
@@ -53,53 +117,106 @@ class VietPhraseEngine {
         continue;
       }
 
-      // 1. Khớp cụm dài nhất theo thứ tự ưu tiên:
-      //    Names truyện -> Names chung -> VietPhrase đầy đủ -> Tiên hiệp core -> Phiên âm 1 chữ.
-      final firstUnit = String.fromCharCode(r).codeUnitAt(0);
-      final vpMax = dict.vietPhrase.maxRuneLenForFirstUnit(firstUnit);
-      final coreMax = dict.core.maxRuneLenForFirstUnit(firstUnit);
-      final maxLen = [
-        maxStoryLen,
-        maxGlobalLen,
-        vpMax,
-        coreMax,
-        1,
-      ].reduce((a, b) => a > b ? a : b).clamp(1, runes.length - i);
-
-      String? matchedVal;
-      var matchedLen = 1;
-      for (var len = maxLen; len >= 2; len--) {
-        final sub = String.fromCharCodes(runes, i, i + len);
-        final hit =
-            (len <= maxStoryLen ? storyNames[sub] : null) ??
-            (len <= maxGlobalLen ? globalNames[sub] : null) ??
-            (len <= vpMax ? dict.vietPhrase.lookup(sub) : null) ??
-            (len <= coreMax ? dict.core.lookup(sub) : null);
-        if (hit != null) {
-          matchedVal = hit;
-          matchedLen = len;
-          break;
+      // 1. Luật Nhân có neo đầu (prefix{0}suffix).
+      if (useLuatNhan && dict.luatNhan.ruleCount > 0) {
+        final lnHit = dict.luatNhan.matchAnchoredAt(
+          runes,
+          i,
+          (start) => matchAnyEntity(start)?.len ?? 0,
+        );
+        if (lnHit != null) {
+          final argRaw = String.fromCharCodes(
+            runes,
+            lnHit.argStart,
+            lnHit.argEnd,
+          );
+          final argOut = convertText(
+            argRaw,
+            storyNames: storyNames,
+            globalNames: globalNames,
+            invertDe: invertDe,
+            useLuatNhan: false,
+            filterParticles: filterParticles,
+            capitalize: false,
+          );
+          tokens.add(lnHit.rule.render(argOut));
+          i += lnHit.totalConsumed;
+          continue;
         }
       }
 
-      if (matchedVal == null) {
-        final single = String.fromCharCode(r);
-        matchedVal =
-            storyNames[single] ??
-            globalNames[single] ??
-            dict.vietPhrase.lookup(single) ??
-            dict.core.lookup(single) ??
-            dict.phienAm[single] ??
-            single;
-        matchedLen = 1;
+      // 2. Tên riêng do người dùng dạy (ưu tiên tuyệt đối).
+      final userHit = matchUserName(i);
+      if (userHit != null) {
+        if (useLuatNhan && dict.luatNhan.ruleCount > 0) {
+          final sufHit = dict.luatNhan.matchSuffixAfterEntity(
+            runes,
+            i + userHit.len,
+          );
+          if (sufHit != null) {
+            tokens.add(sufHit.rule.render(userHit.val));
+            i += userHit.len + sufHit.totalConsumed;
+            continue;
+          }
+        }
+        tokens.add(userHit.val);
+        i += userHit.len;
+        continue;
       }
 
-      if (invertDe && matchedLen == 1 && runes[i] == 0x7684 /* 的 */ ) {
+      // 3. So chiều dài giữa (Names cộng đồng / Đại từ) và (VietPhrase / Core).
+      final entHit = matchCommunityEntity(i);
+      final phraseHit = matchPhrase(i);
+      if (entHit != null &&
+          (phraseHit == null || entHit.len >= phraseHit.len)) {
+        if (useLuatNhan && dict.luatNhan.ruleCount > 0) {
+          final sufHit = dict.luatNhan.matchSuffixAfterEntity(
+            runes,
+            i + entHit.len,
+          );
+          if (sufHit != null) {
+            tokens.add(sufHit.rule.render(entHit.val));
+            i += entHit.len + sufHit.totalConsumed;
+            continue;
+          }
+        }
+        tokens.add(entHit.val);
+        i += entHit.len;
+        continue;
+      }
+
+      if (phraseHit != null) {
+        tokens.add(phraseHit.val);
+        i += phraseHit.len;
+        continue;
+      }
+
+      // 4. Rơi về cụm 1 chữ (VietPhrase 1 chữ / Core 1 chữ / Phiên âm + lọc hư từ).
+      final single = String.fromCharCode(r);
+      final singleVal =
+          dict.vietPhrase.lookup(single) ?? dict.core.lookup(single);
+      if (singleVal != null) {
+        if (invertDe && r == 0x7684 /* 的 */ ) {
+          tokens.add(_deMarker);
+        } else {
+          tokens.add(singleVal);
+        }
+        i += 1;
+        continue;
+      }
+
+      if (filterParticles && _ignoredParticleRunes.contains(r)) {
+        i += 1;
+        continue;
+      }
+
+      final hanViet = dict.phienAm[single] ?? single;
+      if (invertDe && r == 0x7684 /* 的 */ ) {
         tokens.add(_deMarker);
       } else {
-        tokens.add(matchedVal);
+        tokens.add(hanViet);
       }
-      i += matchedLen;
+      i += 1;
     }
 
     var joined = _joinTokens(tokens, invertDe: invertDe);
@@ -212,6 +329,8 @@ class VietPhraseEngine {
     ChapterContent raw, {
     List<GlossaryEntry> glossary = const [],
     bool invertDe = true,
+    bool useLuatNhan = true,
+    bool filterParticles = true,
   }) {
     final storyNames = <String, String>{};
     final globalNames = <String, String>{};
@@ -230,6 +349,8 @@ class VietPhraseEngine {
         storyNames: storyNames,
         globalNames: globalNames,
         invertDe: invertDe,
+        useLuatNhan: useLuatNhan,
+        filterParticles: filterParticles,
         normalizeHeading: true,
       ),
       paragraphs: [
@@ -239,11 +360,49 @@ class VietPhraseEngine {
             storyNames: storyNames,
             globalNames: globalNames,
             invertDe: invertDe,
+            useLuatNhan: useLuatNhan,
+            filterParticles: filterParticles,
           ),
       ],
       nextUrl: raw.nextUrl,
       prevUrl: raw.prevUrl,
     );
+  }
+
+  /// Liệt kê các nghĩa thay thế từ nhiều lớp từ điển (Names, Pronouns, VietPhrase,
+  /// Core, Phiên Âm) cho một cụm chữ Hán người dùng bôi đen.
+  List<String> alternativeMeanings(
+    String chinese, {
+    Map<String, String> storyNames = const {},
+    Map<String, String> globalNames = const {},
+  }) {
+    final key = chinese.trim();
+    if (key.isEmpty) return const [];
+    final out = <String>[];
+    final seen = <String>{};
+    void addAll(Iterable<String> items) {
+      for (final s in items) {
+        final t = s.trim();
+        if (t.isNotEmpty && seen.add(t)) out.add(t);
+      }
+    }
+
+    if (storyNames[key] != null) addAll([storyNames[key]!]);
+    if (globalNames[key] != null) addAll([globalNames[key]!]);
+    addAll(dict.communityNames.lookupAll(key));
+    addAll(dict.pronouns.lookupAll(key));
+    addAll(dict.vietPhrase.lookupAll(key));
+    addAll(dict.core.lookupAll(key));
+    if (key.runes.length == 1 && dict.phienAm[key] != null) {
+      addAll([dict.phienAm[key]!]);
+    } else if (CjkUtils.stats(key).cjk > 0) {
+      final hv = [
+        for (final r in key.runes)
+          if (CjkUtils.isCjkRune(r)) dict.phienAm[String.fromCharCode(r)] ?? '',
+      ].where((s) => s.isNotEmpty).join(' ');
+      if (hv.isNotEmpty) addAll([hv]);
+    }
+    return out;
   }
 
   /// Giải nghĩa Hán-Việt từng chữ (dùng cho popup tra nhanh khi bôi đen chữ Trung).
