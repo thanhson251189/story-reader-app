@@ -35,6 +35,34 @@ class LuatNhanEngine {
     this.ruleCount,
   );
 
+  List<LuatNhanRule> get allRules => [
+    for (final list in _byPrefixFirstRune.values) ...list,
+    for (final list in _bySuffixFirstRune.values) ...list,
+  ];
+
+  factory LuatNhanEngine.fromRules(List<LuatNhanRule> rules) {
+    final prefixMap = <int, List<LuatNhanRule>>{};
+    final suffixMap = <int, List<LuatNhanRule>>{};
+    for (final rule in rules) {
+      if (rule.prefixRunes.isNotEmpty) {
+        prefixMap.putIfAbsent(rule.prefixRunes.first, () => []).add(rule);
+      } else if (rule.suffixRunes.isNotEmpty) {
+        suffixMap.putIfAbsent(rule.suffixRunes.first, () => []).add(rule);
+      }
+    }
+    for (final list in prefixMap.values) {
+      list.sort(
+        (a, b) => (b.prefixRunes.length + b.suffixRunes.length).compareTo(
+          a.prefixRunes.length + a.suffixRunes.length,
+        ),
+      );
+    }
+    for (final list in suffixMap.values) {
+      list.sort((a, b) => b.suffixRunes.length.compareTo(a.suffixRunes.length));
+    }
+    return LuatNhanEngine._(prefixMap, suffixMap, rules.length);
+  }
+
   factory LuatNhanEngine.parse(String raw) {
     final clean = raw.startsWith('\uFEFF') ? raw.substring(1) : raw;
     final prefixMap = <int, List<LuatNhanRule>>{};

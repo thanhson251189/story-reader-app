@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -797,7 +798,12 @@ class WebFetcher {
     if (res.statusCode != 200) throw Exception('HTTP ${res.statusCode}');
     // Nhiều trang trả text/html không kèm charset: res.body khi đó giải mã
     // latin1 làm vỡ dấu tiếng Việt, nên đọc thẳng UTF-8.
-    return html_parser.parse(utf8.decode(res.bodyBytes, allowMalformed: true));
+    final bytes = res.bodyBytes;
+    final htmlStr = utf8.decode(bytes, allowMalformed: true);
+    if (htmlStr.length > 50 * 1024) {
+      return Isolate.run(() => html_parser.parse(htmlStr));
+    }
+    return html_parser.parse(htmlStr);
   }
 
   // Mục lục phân trang HTML (SSR): tải song song qua HTTP, không cần WebView.

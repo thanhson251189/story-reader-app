@@ -1,3 +1,4 @@
+import java.io.File
 import java.io.FileInputStream
 import java.util.Properties
 
@@ -58,10 +59,19 @@ android {
             } else {
                 signingConfigs.getByName("debug")
             }
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Nén .so trong APK (libonnxruntime.so, libflutter.so, libapp.so) để giảm mạnh dung lượng tải về.
+            useLegacyPackaging = true
         }
     }
 }
@@ -79,4 +89,54 @@ flutter {
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.31.1")
+}
+
+// Tự động biên dịch Rust story_core (.so) trước khi Android đóng gói jniLibs,
+// đảm bảo `flutter run` hoặc `flutter build apk` trực tiếp luôn dùng bản Rust mới nhất.
+val rustDir = rootProject.file("../rust")
+val jniLibsDir = file("src/main/jniLibs")
+val buildRustAndroidLibs by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Compile Rust story_core shared libraries for Android via cargo-ndk"
+    workingDir = rustDir
+
+    val isRelease = gradle.startParameter.taskNames.any {
+        it.contains("Release", ignoreCase = true)
+    }
+    inputs.property("isRelease", isRelease)
+    inputs.files(fileTree(rustDir.resolve("src")), rustDir.resolve("Cargo.toml"), rustDir.resolve("Cargo.lock"))
+    outputs.dir(jniLibsDir)
+
+    val cargoArgs = mutableListOf(
+        "cargo", "ndk",
+        "-t", "arm64-v8a",
+        "-t", "armeabi-v7a",
+        "-t", "x86_64",
+        "-o", jniLibsDir.absolutePath,
+        "build",
+    )
+    if (isRelease) {
+        cargoArgs.add("--release")
+    }
+    commandLine(cargoArgs)
+
+    val ndkDir = android.ndkDirectory
+    if (ndkDir.exists()) {
+        environment("ANDROID_NDK_HOME", ndkDir.absolutePath)
+    }
+    if (System.getenv("CARGO_TARGET_DIR").isNullOrBlank()) {
+        // Tránh lỗi build script của dart-sys khi đường dẫn repo chứa khoảng trắng,
+        // đồng thời không hardcode ổ D: để chạy được trên mọi máy / CI.
+        val defaultTarget = File(System.getProperty("java.io.tmpdir"), "rust_target_story")
+        val safeTarget = if (defaultTarget.absolutePath.contains(" ")) {
+            File(rootProject.projectDir.toPath().root.toFile(), "rust_target_story")
+        } else {
+            defaultTarget
+        }
+        environment("CARGO_TARGET_DIR", safeTarget.absolutePath)
+    }
+}
+
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach {
+    dependsOn(buildRustAndroidLibs)
 }

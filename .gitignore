@@ -52,3 +52,8 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Rust build artifacts & local host test library
+/story_core.dll
+/rust/target/
+/android/app/src/main/jniLibs/

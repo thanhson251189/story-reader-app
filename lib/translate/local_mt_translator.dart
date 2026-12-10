@@ -5,10 +5,10 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../core/models.dart';
-import 'bpe_tokenizer.dart';
 import 'cjk_utils.dart';
 import 'glossary.dart';
 import 'local_mt_models.dart';
+import 'translate_backend.dart';
 import 'vietphrase_engine.dart';
 
 /// Lớp trừu tượng giao tiếp bộ suy luận ONNX (có thể mock trong unit test).
@@ -56,8 +56,8 @@ class MethodChannelLocalMtBackend implements LocalMtBackend {
 }
 
 class _LoadedTokenizerSet {
-  final BpeTokenizer src;
-  final BpeTokenizer tgt;
+  final BpeHandle src;
+  final BpeHandle tgt;
   final List<int>? keepIds;
 
   const _LoadedTokenizerSet({
@@ -71,13 +71,18 @@ class _LoadedTokenizerSet {
 class LocalMtTranslator {
   final LocalMtManager manager;
   final LocalMtBackend backend;
+  final TranslateCoreBackend coreBackend;
 
   final Map<String, _LoadedTokenizerSet> _tokCache = {};
   static const _maxChunkCjk = 140;
   static const _batchChunkSize = 8;
 
-  LocalMtTranslator({required this.manager, LocalMtBackend? backend})
-    : backend = backend ?? MethodChannelLocalMtBackend();
+  LocalMtTranslator({
+    required this.manager,
+    LocalMtBackend? backend,
+    TranslateCoreBackend? coreBackend,
+  }) : backend = backend ?? MethodChannelLocalMtBackend(),
+       coreBackend = coreBackend ?? const DartTranslateBackend();
 
   Future<ChapterContent> translateChapter(
     ChapterContent raw, {
@@ -162,7 +167,7 @@ class LocalMtTranslator {
     for (var i = 0; i < allChunks.length; i += _batchChunkSize) {
       final end = (i + _batchChunkSize).clamp(0, allChunks.length);
       final batchTexts = allChunks.sublist(i, end);
-      final encodedSeqs = [for (final t in batchTexts) tok.src.encode(t)];
+      final encodedSeqs = await coreBackend.encodeBpeBatch(tok.src, batchTexts);
       var maxSrcLen = 0;
       for (final s in encodedSeqs) {
         if (s.length > maxSrcLen) maxSrcLen = s.length;
@@ -174,8 +179,9 @@ class LocalMtTranslator {
         maxNewTokens,
         beamWidth: safeBeam,
       );
-      for (var j = 0; j < batchTexts.length && j < outIds.length; j++) {
-        final decoded = tok.tgt.decode(outIds[j]).trim();
+      final decodedList = await coreBackend.decodeBpeBatch(tok.tgt, outIds);
+      for (var j = 0; j < batchTexts.length && j < decodedList.length; j++) {
+        final decoded = decodedList[j].trim();
         translatedChunks[i + j] = _postProcessChunk(
           sourceChunk: batchTexts[j],
           decoded: decoded,
@@ -238,13 +244,11 @@ class LocalMtTranslator {
 
     late final _LoadedTokenizerSet loaded;
     if (pack.layout == 'merged') {
-      final jsonStr = await File(p.join(dirPath, 'tokenizer.json'))
-          .readAsString();
-      final tok = BpeTokenizer.fromHuggingFaceJson(jsonStr);
+      final tok = await coreBackend.loadBpeFromJsonFile(
+        p.join(dirPath, 'tokenizer.json'),
+      );
       loaded = _LoadedTokenizerSet(src: tok, tgt: tok);
     } else {
-      final srcBytes = await File(p.join(dirPath, 'source.spm')).readAsBytes();
-      final tgtBytes = await File(p.join(dirPath, 'target.spm')).readAsBytes();
       List<int>? keepIds;
       final trimFile = File(p.join(dirPath, 'trim_meta.json'));
       if (await trimFile.exists()) {
@@ -256,11 +260,13 @@ class LocalMtTranslator {
           ];
         }
       }
-      loaded = _LoadedTokenizerSet(
-        src: BpeTokenizer.fromSentencePieceBytes(srcBytes),
-        tgt: BpeTokenizer.fromSentencePieceBytes(tgtBytes),
-        keepIds: keepIds,
+      final srcTok = await coreBackend.loadBpeFromSpmFile(
+        p.join(dirPath, 'source.spm'),
       );
+      final tgtTok = await coreBackend.loadBpeFromSpmFile(
+        p.join(dirPath, 'target.spm'),
+      );
+      loaded = _LoadedTokenizerSet(src: srcTok, tgt: tgtTok, keepIds: keepIds);
     }
     _tokCache[pack.id] = loaded;
     return loaded;

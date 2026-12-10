@@ -11,6 +11,8 @@ import 'dict_manager.dart';
 import 'glossary.dart';
 import 'local_mt_models.dart';
 import 'local_mt_translator.dart';
+import 'rust_translate_backend.dart';
+import 'translate_backend.dart';
 import 'vietphrase_engine.dart';
 
 enum TranslationMode { off, convert, localAi, ai, hybrid }
@@ -95,6 +97,7 @@ class TranslationService {
 
   final AppDb db;
   final DictManager dict;
+  final TranslateCoreBackend coreBackend;
   late final VietPhraseEngine converter;
   final AiTranslator ai;
   final LocalMtManager localMtManager;
@@ -105,14 +108,21 @@ class TranslationService {
   TranslationService({
     required this.db,
     DictManager? dict,
+    TranslateCoreBackend? coreBackend,
     AiTranslator? ai,
     LocalMtManager? localMtManager,
     LocalMtTranslator? localMt,
   }) : dict = dict ?? DictManager(),
+       coreBackend = coreBackend ?? RustTranslateBackend(),
        ai = ai ?? AiTranslator(),
        localMtManager = localMtManager ?? LocalMtManager() {
     converter = VietPhraseEngine(this.dict);
-    this.localMt = localMt ?? LocalMtTranslator(manager: this.localMtManager);
+    this.localMt =
+        localMt ??
+        LocalMtTranslator(
+          manager: this.localMtManager,
+          coreBackend: this.coreBackend,
+        );
   }
 
   static TranslationMode parseMode(String? raw) => switch (raw) {
@@ -384,19 +394,21 @@ class TranslationService {
       }
     }
 
-    await dict.ensureLoaded();
     final glossary = await db.getGlossary(storyUrl: storyUrl);
     final pronounProfile = await resolvePronounProfile(
       storyUrl,
       resolved.settings,
     );
-    final converted = converter.convertChapter(
+    final converted = await coreBackend.translateChapter(
       raw,
+      dict: dict,
       glossary: glossary,
-      invertDe: resolved.settings.invertDe,
-      useLuatNhan: resolved.settings.useLuatNhan,
-      filterParticles: resolved.settings.filterParticles,
-      pronounProfile: pronounProfile,
+      options: TranslateChapterOptions(
+        invertDe: resolved.settings.invertDe,
+        useLuatNhan: resolved.settings.useLuatNhan,
+        filterParticles: resolved.settings.filterParticles,
+        pronounProfile: pronounProfile,
+      ),
     );
 
     return TranslationResult(
@@ -608,19 +620,21 @@ class TranslationService {
       }
     }
 
-    await dict.ensureLoaded();
     final glossary = await db.getGlossary(storyUrl: storyUrl);
     final pronounProfile = await resolvePronounProfile(
       storyUrl,
       resolved.settings,
     );
-    return converter.convertChapter(
+    return coreBackend.translateChapter(
       raw,
+      dict: dict,
       glossary: glossary,
-      invertDe: resolved.settings.invertDe,
-      useLuatNhan: resolved.settings.useLuatNhan,
-      filterParticles: resolved.settings.filterParticles,
-      pronounProfile: pronounProfile,
+      options: TranslateChapterOptions(
+        invertDe: resolved.settings.invertDe,
+        useLuatNhan: resolved.settings.useLuatNhan,
+        filterParticles: resolved.settings.filterParticles,
+        pronounProfile: pronounProfile,
+      ),
     );
   }
 

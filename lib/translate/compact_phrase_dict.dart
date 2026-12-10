@@ -19,6 +19,7 @@ class CompactPhraseDict {
     Uint8List(65536),
   );
 
+  Uint8List get rawBytes => _bytes;
   int get entryCount => _lineStarts.length;
 
   /// Độ dài tối đa (tính bằng số code point) của cụm bắt đầu bằng [firstCodeUnit].
@@ -165,6 +166,9 @@ class CompactPhraseDict {
     final bytes = await File(path).readAsBytes();
     return Isolate.run(() => _buildFromSortedBytes(bytes));
   }
+
+  static CompactPhraseDict fromSortedBytes(Uint8List bytes) =>
+      _buildFromSortedBytes(bytes);
 
   static CompactPhraseDict _buildFromSortedBytes(Uint8List bytes) {
     if (bytes.isEmpty) return empty;

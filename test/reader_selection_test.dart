@@ -279,7 +279,7 @@ void main() {
 
     // Cuộn tới giữa chương như người dùng đọc tới đoạn sâu.
     await tester.fling(
-      find.byType(SingleChildScrollView),
+      find.byType(CustomScrollView),
       const Offset(0, -2000),
       1000,
     );

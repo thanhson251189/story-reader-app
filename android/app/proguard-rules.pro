@@ -4,3 +4,13 @@
 # crash native (JNI fatal error / SIGABRT) ngay lần suy luận đầu tiên trên bản release.
 -keep class ai.onnxruntime.** { *; }
 -dontwarn ai.onnxruntime.**
+
+# Native channels và engine của app
+-keep class dev.storyreader.story_reader.** { *; }
+
+# Giữ class của các plugin dùng reflection / background service / WebView
+-keep class com.pichillilorenzo.flutter_inappwebview_android.** { *; }
+-dontwarn com.pichillilorenzo.flutter_inappwebview_android.**
+-keep class com.ryanheise.audioservice.** { *; }
+-keep class androidx.work.** { *; }
+-dontwarn androidx.work.**

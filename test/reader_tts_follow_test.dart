@@ -194,7 +194,7 @@ void main() {
   testWidgets('TTS đang phát chuyển chương thì reader đi theo', (tester) async {
     await pumpReader(tester, 'https://x.test/c/4');
     await tester.drag(
-      find.byType(SingleChildScrollView),
+      find.byType(CustomScrollView),
       const Offset(0, -300),
     );
     await tester.pumpAndSettle();

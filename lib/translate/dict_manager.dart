@@ -61,6 +61,8 @@ class DictManager {
   LuatNhanEngine _luatNhan = LuatNhanEngine.empty;
   int _vietPhraseBytes = 0;
   bool _loaded = false;
+  bool _hasOverrides = false;
+  int _revision = 0;
   Future<void>? _loadingFuture;
 
   DictManager({
@@ -86,7 +88,30 @@ class DictManager {
       _communityNames = communityNamesOverride ?? CompactPhraseDict.empty;
       _luatNhan = luatNhanOverride ?? LuatNhanEngine.empty;
       _loaded = true;
+      _hasOverrides = true;
     }
+  }
+
+  bool get hasOverrides => _hasOverrides;
+  int get revision => _revision;
+
+  Future<
+    ({
+      String vietPhrasePath,
+      String communityNamesPath,
+      String pronounsPath,
+      String customPhienAmPath,
+      String customLuatNhanPath,
+    })
+  >
+  dictPaths() async {
+    return (
+      vietPhrasePath: await _vietPhraseSortedPath(),
+      communityNamesPath: await _communityNamesSortedPath(),
+      pronounsPath: await _pronounsSortedPath(),
+      customPhienAmPath: await _customPhienAmPath(),
+      customLuatNhanPath: await _customLuatNhanPath(),
+    );
   }
 
   Map<String, String> get phienAm => _phienAm;
@@ -273,6 +298,7 @@ class DictManager {
         await _vietPhraseSortedPath(),
       );
       await _reloadVietPhrase();
+      _revision++;
       await _safeDelete(vpTmp);
 
       var lnCount = _luatNhan.ruleCount;
@@ -383,6 +409,7 @@ class DictManager {
       await _vietPhraseSortedPath(),
     );
     await _reloadVietPhrase();
+    _revision++;
     return count;
   }
 
@@ -392,6 +419,7 @@ class DictManager {
       await _communityNamesSortedPath(),
     );
     await _reloadCommunityNames();
+    _revision++;
     return count;
   }
 
@@ -401,6 +429,7 @@ class DictManager {
       await _pronounsSortedPath(),
     );
     await _loadPronouns();
+    _revision++;
     return count;
   }
 
@@ -413,6 +442,7 @@ class DictManager {
     await dst.parent.create(recursive: true);
     await dst.writeAsString(raw);
     _phienAm = parsed;
+    _revision++;
     return parsed.length;
   }
 
@@ -427,6 +457,7 @@ class DictManager {
     await dst.parent.create(recursive: true);
     await dst.writeAsString(raw);
     _luatNhan = engine;
+    _revision++;
     return engine.ruleCount;
   }
 
@@ -460,6 +491,7 @@ class DictManager {
     _vietPhraseBytes = 0;
     await _loadLuatNhan();
     await _loadPronouns();
+    _revision++;
   }
 
   static Map<String, String> _parseKeyValMap(String raw) {
