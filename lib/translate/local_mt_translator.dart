@@ -358,10 +358,15 @@ class LocalMtTranslator {
     var result = decoded.trim();
     final srcCjk = CjkUtils.stats(sourceChunk).cjk;
 
-    // A. Vá nếu đầu ra rỗng hoặc sót >= 1/2 chữ Hán bằng Convert offline.
+    // A. Vá nếu đầu ra rỗng, sót >= 1/2 chữ Hán, hoặc mất nội dung bất thường
+    // (dịch quá ngắn so với nguồn dài) bằng Convert offline.
     if (fallbackConverter != null) {
       final remCjk = CjkUtils.stats(result).cjk;
-      if (result.isEmpty || (srcCjk >= 4 && remCjk * 2 >= srcCjk)) {
+      final tooShortDrop =
+          srcCjk >= 12 && result.isNotEmpty && result.length < srcCjk;
+      if (result.isEmpty ||
+          tooShortDrop ||
+          (srcCjk >= 4 && remCjk * 2 >= srcCjk)) {
         result = fallbackConverter.convertText(
           sourceChunk,
           storyNames: storyNames,
@@ -412,18 +417,31 @@ class LocalMtTranslator {
           result = result.replaceAll(src, token);
           changed = true;
         }
+        // Thu thập các biến thể có thể xuất hiện trong đầu ra ONNX:
+        // âm Hán-Việt, nghĩa VietPhrase/Core, và chính dst viết khác hoa/thường.
+        final variants = <String>{dst};
         if (fallbackConverter != null && src.runes.length >= 2) {
           final hv = _hanVietLower(src, fallbackConverter);
-          if (hv != null && hv.isNotEmpty) {
-            final hvRe = RegExp(
-              '(?<![\\p{L}\\p{N}])${RegExp.escape(hv)}(?![\\p{L}\\p{N}])',
-              caseSensitive: false,
-              unicode: true,
-            );
-            if (hvRe.hasMatch(result)) {
-              result = result.replaceAll(hvRe, token);
-              changed = true;
-            }
+          if (hv != null && hv.isNotEmpty) variants.add(hv);
+          final vp = fallbackConverter.dict.vietPhrase.lookup(src);
+          if (vp != null && vp.trim().isNotEmpty) variants.add(vp.trim());
+          final core = fallbackConverter.dict.core.lookup(src);
+          if (core != null && core.trim().isNotEmpty) {
+            variants.add(core.trim());
+          }
+        }
+        final sortedVariants = variants.toList()
+          ..sort((a, b) => b.length.compareTo(a.length));
+        for (final variant in sortedVariants) {
+          if (variant.length < 2) continue;
+          final re = RegExp(
+            '(?<![\\p{L}\\p{N}])${RegExp.escape(variant)}(?![\\p{L}\\p{N}])',
+            caseSensitive: false,
+            unicode: true,
+          );
+          if (re.hasMatch(result)) {
+            result = result.replaceAll(re, token);
+            changed = true;
           }
         }
         if (changed) {

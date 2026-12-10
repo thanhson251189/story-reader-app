@@ -344,4 +344,66 @@ void main() {
       );
     },
   );
+
+  test('retry kẹp ngữ cảnh lân cận, phát hiện đoạn bị tóm tắt ngắn bất thường và vá tiêu đề sót chữ Hán', () async {
+    final capturedUserPrompts = <String>[];
+    var callCount = 0;
+    final client = MockClient((req) async {
+      final body = jsonDecode(req.body) as Map<String, dynamic>;
+      final msgs = body['messages'] as List;
+      capturedUserPrompts.add((msgs[1] as Map)['content'] as String);
+      callCount++;
+      final reply = switch (callCount) {
+        // Lượt 1: P1 (30 chữ Hán) bị tóm tắt còn "Ngắn.", TITLE còn sót chữ Hán.
+        1 =>
+          '<<<TITLE>>> Chương 1: 剑指苍穹\n'
+              '<<<P0>>> Hàn Lập bước vào đại điện.\n'
+              '<<<P1>>> Ngắn.\n'
+              '<<<P2>>> Trưởng lão khẽ gật đầu.',
+        // Lượt 2: retry P1 có kèm ngữ cảnh P0/P2.
+        2 => '<<<P1>>> Hắn vận chuyển toàn thân linh lực, kiếm khí bùng phát khắp đại điện khiến mọi người kinh hãi.',
+        // Lượt 3: retry tiêu đề còn sót chữ Hán.
+        _ => '<<<TITLE>>> Chương 1: Kiếm chỉ thương khung',
+      };
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {'content': reply},
+              },
+            ],
+          }),
+        ),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    });
+
+    final translator = AiTranslator(client: client);
+    final longP1 = List.filled(40, '剑').join();
+    final out = await translator.translateChapter(
+      ChapterContent(
+        url: 'https://cn.test/1',
+        title: '第1章 剑指苍穹',
+        paragraphs: ['韩立步入大殿。', longP1, '长老微微点头。'],
+      ),
+      config: const AiConfig(
+        provider: AiProvider.deepseek,
+        apiKey: 'KEY',
+        model: 'deepseek-chat',
+      ),
+    );
+
+    expect(callCount, 3);
+    // Lượt retry P1 phải chứa ngữ cảnh lân cận P0 & P2.
+    expect(
+      capturedUserPrompts[1],
+      contains('<<<CONTEXT_ONLY_DO_NOT_TRANSLATE>>>'),
+    );
+    expect(capturedUserPrompts[1], contains('Hàn Lập bước vào đại điện.'));
+    expect(capturedUserPrompts[1], contains('Trưởng lão khẽ gật đầu.'));
+    expect(out.paragraphs[1], contains('kiếm khí bùng phát'));
+    expect(out.title, 'Chương 1: Kiếm chỉ thương khung');
+  });
 }

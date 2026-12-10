@@ -575,10 +575,10 @@ class TranslationService {
             .where((p) => p.trim().isNotEmpty)
             .toList();
         if (tail.isNotEmpty) {
-          final start = tail.length > 3 ? tail.length - 3 : 0;
+          final start = tail.length > 5 ? tail.length - 5 : 0;
           final snippet = tail.sublist(start).join('\n');
-          prevChapterContext = snippet.length > 450
-              ? snippet.substring(snippet.length - 450)
+          prevChapterContext = snippet.length > 850
+              ? snippet.substring(snippet.length - 850)
               : snippet;
         }
       }

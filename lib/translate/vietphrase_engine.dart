@@ -98,6 +98,72 @@ class VietPhraseEngine {
       '学校': 'trường học',
       '大学': 'đại học',
       '高考': 'thi đại học',
+      '地铁': 'tàu điện ngầm',
+      '公交': 'xe buýt',
+      '出租车': 'taxi',
+      '打车': 'bắt xe',
+      '机票': 'vé máy bay',
+      '酒店': 'khách sạn',
+      '公寓': 'căn hộ',
+      '小区': 'khu chung cư',
+      '超市': 'siêu thị',
+      '咖啡': 'cà phê',
+      '奶茶': 'trà sữa',
+      '红包': 'lì xì',
+      '转账': 'chuyển khoản',
+      '银行卡': 'thẻ ngân hàng',
+      '支付宝': 'Alipay',
+      '朋友圈': 'trang cá nhân',
+      '直播': 'livestream',
+      '热搜': 'top tìm kiếm',
+      '粉丝': 'người hâm mộ',
+      '博主': 'blogger',
+      '网红': 'người nổi tiếng mạng',
+      '弹幕': 'bình luận chạy',
+      '视频通话': 'gọi video',
+      '语音': 'tin nhắn thoại',
+      '群聊': 'nhóm chat',
+      '老板娘': 'bà chủ',
+      '同事': 'đồng nghiệp',
+      '领导': 'lãnh đạo',
+      '客户': 'khách hàng',
+      '合同': 'hợp đồng',
+      '辞职': 'nghỉ việc',
+      '实习': 'thực tập',
+      '简历': 'hồ sơ xin việc',
+      '请假': 'xin nghỉ phép',
+      '出差': 'đi công tác',
+      '开会': 'họp',
+      '项目': 'dự án',
+      '警察': 'cảnh sát',
+      '派出所': 'đồn công an',
+      '监控': 'camera giám sát',
+      '身份证': 'căn cước công dân',
+      '驾照': 'bằng lái xe',
+      '空调': 'điều hòa',
+      '冰箱': 'tủ lạnh',
+      '电梯': 'thang máy',
+      '保安': 'bảo vệ',
+      '物业': 'ban quản lý',
+      '房东': 'chủ nhà',
+      '室友': 'bạn cùng phòng',
+      '闺蜜': 'bạn thân',
+      '男朋友': 'bạn trai',
+      '女朋友': 'bạn gái',
+      '相亲': 'xem mắt',
+      '分手': 'chia tay',
+      '结婚': 'kết hôn',
+      '离婚': 'ly hôn',
+      '游戏': 'trò chơi',
+      '氪金': 'nạp tiền',
+      '挂科': 'trượt môn',
+      '作业': 'bài tập',
+      '考试': 'kỳ thi',
+      '学霸': 'học bá',
+      '班主任': 'giáo viên chủ nhiệm',
+      '校长': 'hiệu trưởng',
+      '宿舍': 'ký túc xá',
+      '食堂': 'căng tin',
     },
   );
 
@@ -408,13 +474,19 @@ class VietPhraseEngine {
         (k1: '哪怕', k2: '也', p1: 'cho dù ', p2: ', cũng ', maxX: 12),
         (k1: '就算', k2: '也', p1: 'cho dù ', p2: ', cũng ', maxX: 12),
         (k1: '即使', k2: '也', p1: 'cho dù ', p2: ', cũng ', maxX: 12),
+        (k1: '如果', k2: '就', p1: 'nếu ', p2: ', thì ', maxX: 12),
+        (k1: '若是', k2: '就', p1: 'nếu ', p2: ', thì ', maxX: 12),
+        (k1: '一旦', k2: '就', p1: 'một khi ', p2: ', thì ', maxX: 12),
+        (k1: '连', k2: '都', p1: 'ngay cả ', p2: ' cũng ', maxX: 8),
+        (k1: '连', k2: '也', p1: 'ngay cả ', p2: ' cũng ', maxX: 8),
+        (k1: '从', k2: '到', p1: 'từ ', p2: ' đến ', maxX: 8),
         (k1: '越', k2: '越', p1: 'càng ', p2: ' càng ', maxX: 4),
       ];
       for (final pair in pairs) {
         final k1Runes = pair.k1.runes.toList(growable: false);
         if (!_matchesRunes(runes, pos, k1Runes)) continue;
-        // Không phá cụm cố định bắt đầu bằng `越` như `越来越`.
-        if (pair.k1 == '越' && matchPhrase(pos) != null) continue;
+        // Không phá cụm cố định bắt đầu bằng từ 1 chữ (`越`, `连`, `从`) như `越来越`, `连忙`, `从来`.
+        if (k1Runes.length == 1 && matchPhrase(pos) != null) continue;
         final xStart = pos + k1Runes.length;
         final k2Runes = pair.k2.runes.toList(growable: false);
         final scanMax = (xStart + pair.maxX + 2).clamp(xStart, runes.length);
@@ -444,6 +516,27 @@ class VietPhraseEngine {
           final xOut = subConvert(xStart, xEnd);
           final yOut = subConvert(yStart, yEnd);
           return (val: '${pair.p1}$xOut${pair.p2}$yOut', len: yEnd - pos);
+        }
+      }
+      return null;
+    }
+
+    ({String val, int len})? matchChuLe(int pos) {
+      if (!_matchesRunes(runes, pos, const [0x9664, 0x4E86] /* 除了 */)) {
+        return null;
+      }
+      final xStart = pos + 2;
+      final limit = runes.length - 2;
+      if (xStart + 1 > limit) return null;
+      final maxEnd = (xStart + 10) < limit ? (xStart + 10) : limit;
+      for (var k = xStart + 1; k <= maxEnd; k++) {
+        final prev = runes[k - 1];
+        if (!CjkUtils.isCjkRune(prev) || _isClauseStopRune(prev)) break;
+        if (_matchesRunes(runes, k, const [0x4E4B, 0x5916] /* 之外 */) ||
+            _matchesRunes(runes, k, const [0x4EE5, 0x5916] /* 以外 */)) {
+          final inner = subConvert(xStart, k).trim();
+          if (inner.isEmpty) return null;
+          return (val: 'ngoài $inner ra', len: k + 2 - pos);
         }
       }
       return null;
@@ -546,15 +639,20 @@ class VietPhraseEngine {
       }
       final u1 = matchBaObjUnitLen(oStart);
       var oEnd = oStart + u1;
-      if (oEnd + 1 < runes.length &&
-          runes[oEnd] == 0x7684 /* 的 */ &&
-          CjkUtils.isCjkRune(runes[oEnd + 1])) {
-        final u2 = matchBaObjUnitLen(oEnd + 1);
-        if (u1 + 1 + u2 <= 8) {
-          oEnd = oEnd + 1 + u2;
+      // Hỗ trợ tối đa 2 tầng `的` trong tân ngữ câu chữ 把/将.
+      for (var chain = 0; chain < 2; chain++) {
+        if (oEnd + 1 < runes.length &&
+            runes[oEnd] == 0x7684 /* 的 */ &&
+            CjkUtils.isCjkRune(runes[oEnd + 1])) {
+          final nextUnit = matchBaObjUnitLen(oEnd + 1);
+          if ((oEnd + 1 + nextUnit) - oStart <= 10) {
+            oEnd = oEnd + 1 + nextUnit;
+            continue;
+          }
         }
+        break;
       }
-      if (oEnd - oStart > 8 || oEnd >= runes.length) return null;
+      if (oEnd - oStart > 10 || oEnd >= runes.length) return null;
 
       final vStart = oEnd;
       if (!CjkUtils.isCjkRune(runes[vStart])) return null;
@@ -682,12 +780,64 @@ class VietPhraseEngine {
       );
     }
 
+    ({String val, int len})? matchPrepositionVerb(int pos) {
+      final prep = switch (runes[pos]) {
+        0x5BF9 /* 对 */ => 'với',
+        0x5411 /* 向 */ => 'về phía',
+        0x671D /* 朝 */ => 'về phía',
+        _ => null,
+      };
+      if (prep == null) return null;
+      // Không phá cụm ghép bắt đầu bằng `对`/`向`/`朝` như `对手`, `方向`, `朝廷`.
+      if (matchPhrase(pos) != null) return null;
+      final oStart = pos + 1;
+      if (oStart >= runes.length || !CjkUtils.isCjkRune(runes[oStart])) {
+        return null;
+      }
+      // Chỉ đảo khi đối tượng sau giới từ là thực thể / danh từ rõ ràng (Name/Pronoun/Phrase),
+      // tránh cắt nhầm động từ hoặc cấu trúc lạ.
+      final entO = matchAnyEntity(oStart);
+      final phrO = matchPhrase(oStart);
+      final int oLen;
+      if (entO != null && (phrO == null || entO.len >= phrO.len)) {
+        oLen = entO.len;
+      } else if (phrO != null) {
+        oLen = phrO.len;
+      } else {
+        return null;
+      }
+      if (oLen < 1 || oLen > 5) return null;
+      final vStart = oStart + oLen;
+      if (vStart >= runes.length || !CjkUtils.isCjkRune(runes[vStart])) {
+        return null;
+      }
+      final verbPhrase = matchPhrase(vStart);
+      if (verbPhrase == null || verbPhrase.len < 2 || verbPhrase.len > 4) {
+        return null;
+      }
+      final entV = matchAnyEntity(vStart);
+      if (entV != null && entV.len >= verbPhrase.len) return null;
+
+      var vEnd = vStart + verbPhrase.len;
+      if (filterParticles &&
+          vEnd < runes.length &&
+          (runes[vEnd] == 0x4E86 /* 了 */ || runes[vEnd] == 0x7740 /* 着 */ )) {
+        vEnd++;
+      }
+      final oOut = subConvert(oStart, oStart + oLen).trim();
+      final vOut = subConvert(vStart, vStart + verbPhrase.len).trim();
+      if (oOut.isEmpty || vOut.isEmpty) return null;
+      return (val: '$vOut $prep $oOut', len: vEnd - pos);
+    }
+
     ({String val, int len})? matchGrammar(int pos) {
       if (!useLuatNhan || grammarDepth >= _maxGrammarDepth) return null;
       return matchPairConjunction(pos) ??
+          matchChuLe(pos) ??
           matchDeShiHou(pos) ??
           matchBaSentence(pos) ??
           matchBiComparison(pos) ??
+          matchPrepositionVerb(pos) ??
           matchZaiLocation(pos);
     }
 
@@ -892,14 +1042,19 @@ class VietPhraseEngine {
     }
     if (end < 0 || _hasBoundary(work[end])) return null;
     var start = end;
-    var prev = end - 1;
-    while (prev >= 0 && work[prev].trim().isEmpty) {
-      prev--;
-    }
-    if (prev >= 0 &&
-        !_hasBoundary(work[prev]) &&
-        _deLeftModifiers.contains(work[prev].trim().toLowerCase())) {
-      start = prev;
+    // Mở rộng tối đa 2 modifier liên tiếp về bên trái (vd: "cực kỳ" + "cường đại").
+    for (var step = 0; step < 2 && start > 0; step++) {
+      var prev = start - 1;
+      while (prev >= 0 && work[prev].trim().isEmpty) {
+        prev--;
+      }
+      if (prev >= 0 &&
+          !_hasBoundary(work[prev]) &&
+          _deLeftModifiers.contains(work[prev].trim().toLowerCase())) {
+        start = prev;
+      } else {
+        break;
+      }
     }
     return (start, end);
   }

@@ -427,5 +427,90 @@ void main() {
         expect(eng.convertText('已经已经离开'), 'Đã rời đi');
       },
     );
+
+    test('cải thiện ngữ pháp nâng cao: 对/向/朝, 连...都, 从...到, 如果...就, 除了...之外, 的 nhiều tầng và từ vựng hiện đại', () {
+      final eng = VietPhraseEngine(
+        DictManager(
+          phienAmOverride: const {
+            '他': 'tha',
+            '我': 'ngã',
+            '你': 'nhĩ',
+            '对': 'đối',
+            '向': 'hướng',
+            '朝': 'triều',
+            '连': 'liên',
+            '从': 'tòng',
+            '到': 'đáo',
+            '很': 'ngận',
+          },
+          pronounsOverride: CompactPhraseDict.fromText(
+            '他=hắn\n我=ta\n你=ngươi\n',
+          ),
+          vietPhraseOverride: CompactPhraseDict.fromText(
+            '微笑=mỉm cười\n'
+            '冲去=lao tới\n'
+            '挥手=vẫy tay\n'
+            '对手=đối thủ\n'
+            '方向=phương hướng\n'
+            '连忙=vội vàng\n'
+            '从来=từ trước tới nay\n'
+            '害怕=sợ hãi\n'
+            '山脚=chân núi\n'
+            '山顶=đỉnh núi\n'
+            '失败=thất bại\n'
+            '离开=rời đi\n'
+            '没人=không ai\n'
+            '知道=biết\n'
+            '极其=cực kỳ\n'
+            '强大=cường đại\n'
+            '剑气=kiếm khí\n'
+            '蓝色=màu xanh\n'
+            '长剑=trường kiếm\n'
+            '取出=lấy ra\n',
+          ),
+        ),
+      );
+
+      expect(
+        eng.convertText('他对韩立微笑了', storyNames: const {'韩立': 'Hàn Lập'}),
+        'Hắn mỉm cười với Hàn Lập',
+      );
+      expect(
+        eng.convertText('他向韩立冲去', storyNames: const {'韩立': 'Hàn Lập'}),
+        'Hắn lao tới về phía Hàn Lập',
+      );
+      // Không phá từ ghép bắt đầu bằng 对/向/连/从.
+      expect(
+        eng.convertText('对手方向连忙从来'),
+        'Đối thủ phương hướng vội vàng từ trước tới nay',
+      );
+      expect(
+        eng.convertText('连韩立都害怕', storyNames: const {'韩立': 'Hàn Lập'}),
+        'Ngay cả Hàn Lập cũng sợ hãi',
+      );
+      expect(eng.convertText('从山脚到山顶'), 'Từ chân núi đến đỉnh núi');
+      expect(eng.convertText('如果失败，就离开'), 'Nếu thất bại, thì rời đi');
+      expect(eng.convertText('除了他之外，没人知道'), 'Ngoài hắn ra, không ai biết');
+      // Chuỗi modifier 2 tầng trước `的`.
+      expect(eng.convertText('极其强大的剑气'), 'Kiếm khí cực kỳ cường đại');
+      // Câu chữ 把 có 2 tầng `的`.
+      expect(
+        eng.convertText('把韩立的蓝色的长剑取出', storyNames: const {'韩立': 'Hàn Lập'}),
+        'Lấy ra trường kiếm màu xanh của Hàn Lập',
+      );
+      // Từ vựng hiện đại mở rộng.
+      expect(
+        eng.convertText('我坐地铁去酒店喝奶茶', pronounProfile: PronounProfile.modern),
+        contains('tàu điện ngầm'),
+      );
+      expect(
+        eng.convertText('我坐地铁去酒店喝奶茶', pronounProfile: PronounProfile.modern),
+        contains('khách sạn'),
+      );
+      expect(
+        eng.convertText('我坐地铁去酒店喝奶茶', pronounProfile: PronounProfile.modern),
+        contains('trà sữa'),
+      );
+    });
   });
 }

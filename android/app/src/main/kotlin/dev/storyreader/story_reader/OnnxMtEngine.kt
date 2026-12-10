@@ -624,10 +624,13 @@ class OnnxMtEngine {
             }
         }
 
-        // 2. Chặn lặp 3-gram (no_repeat_ngram_size = 3) và đếm tần suất lặp từ.
+        // 2. Chặn lặp 3-gram (no_repeat_ngram_size = 3) và giảm phạt lặp quá gắt
+        // với các hư từ/dấu câu ngắn hay xuất hiện tự nhiên trong tiếng Việt.
         val bannedNgram = HashSet<Int>()
         val tokenCounts = HashMap<Int, Int>(generated.size)
-        for (tok in generated) {
+        val windowStart = (generated.size - 24).coerceAtLeast(0)
+        for (i in windowStart until generated.size) {
+            val tok = generated[i]
             if (tok > 3 && tok != eosTokenId) {
                 tokenCounts[tok] = (tokenCounts[tok] ?: 0) + 1
             }
@@ -653,8 +656,8 @@ class OnnxMtEngine {
                     continue
                 }
                 val cnt = tokenCounts[fullId] ?: 0
-                if (cnt > 0) {
-                    val penalty = if (cnt >= 3) 1.20f else 1.12f
+                if (cnt >= 2) {
+                    val penalty = if (cnt >= 4) 1.18f else 1.08f
                     logits[i] = if (v > 0f) v / penalty else v * penalty
                 }
             }
@@ -738,6 +741,20 @@ class OnnxMtEngine {
                 }
             }
             if (same) return true
+        }
+        // Chặn chu kỳ lặp 2-gram (4 lần) hoặc 3-gram (4 lần) liên tiếp.
+        if (n >= 8) {
+            val a = ids[n - 2]
+            val b = ids[n - 1]
+            var biRepeat = true
+            for (rep in 1..3) {
+                val base = n - 2 * (rep + 1)
+                if (ids[base] != a || ids[base + 1] != b) {
+                    biRepeat = false
+                    break
+                }
+            }
+            if (biRepeat) return true
         }
         if (n >= 12) {
             // 3-gram lặp 4 lần liên tiếp.

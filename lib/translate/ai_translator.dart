@@ -113,7 +113,8 @@ class AiConfig {
       '- Dịch thoát ý, mượt mà như văn bản tiếng Việt xuất bản; sắp xếp lại trật tự từ theo ngữ pháp tiếng Việt, tránh dịch từng chữ cứng nhắc kiểu Convert.\n'
       '- Dịch đầy đủ trọn vẹn ý nghĩa, không lược bỏ câu chữ, không tóm tắt và không tự bịa thêm.\n'
       '- Tuyệt đối không để sót ký tự tiếng Trung (chữ Hán) trong bản dịch.\n'
-      '- Giữ xưng hô nhất quán theo quan hệ và địa vị nhân vật; lời thoại tự nhiên theo ngữ khí.\n'
+      '- Giữ xưng hô nhất quán theo quan hệ và địa vị nhân vật xuyên suốt chương; lời thoại tự nhiên theo ngữ khí.\n'
+      '- TUÂN THỦ TUYỆT ĐỐI Bảng thuật ngữ / tên riêng đã cung cấp (nếu có), không tự đổi tên nhân vật, địa danh, tông môn hay cảnh giới.\n'
       '- Chuyển thành ngữ, ẩn dụ sang cách diễn đạt tiếng Việt tương đương; tên riêng, địa danh, cảnh giới, chiêu thức chuyển Hán-Việt chuẩn và viết hoa đúng quy tắc.';
 
   static const _formatRule =
@@ -203,12 +204,24 @@ class AiTranslator {
       });
     }
 
-    // Hậu kiểm: tìm các đoạn tiếng Trung bị bỏ sót hoặc vẫn còn sót chữ Hán để dịch bù 1 lượt.
+    // Hậu kiểm: tìm các đoạn tiếng Trung bị bỏ sót, còn sót chữ Hán hoặc bị tóm tắt/rút gọn bất thường để dịch bù 1 lượt.
     final badIndices = _findBadParagraphIndices(raw.paragraphs, outParagraphs);
     if (badIndices.isNotEmpty && badIndices.length <= 25) {
-      final retryPrompt = StringBuffer(
-        'LƯU Ý QUAN TRỌNG: Các đoạn dưới đây trước đó bị bỏ sót hoặc còn chữ Hán. '
-        'Hãy dịch đầy đủ 100% sang tiếng Việt và giữ nguyên từng thẻ <<<Pn>>>:\n\n',
+      final retryPrompt = StringBuffer();
+      final retryContext = _buildRetryNeighborContext(
+        raw.paragraphs,
+        outParagraphs,
+        badIndices,
+      );
+      if (retryContext.isNotEmpty) {
+        retryPrompt.writeln('<<<CONTEXT_ONLY_DO_NOT_TRANSLATE>>>');
+        retryPrompt.writeln(retryContext);
+        retryPrompt.writeln('<<<END_CONTEXT>>>');
+        retryPrompt.writeln();
+      }
+      retryPrompt.write(
+        'LƯU Ý QUAN TRỌNG: Các đoạn dưới đây trước đó bị bỏ sót, còn chữ Hán hoặc bị dịch thiếu ý. '
+        'Hãy dịch đầy đủ 100% sang tiếng Việt, giữ xưng hô khớp với ngữ cảnh và giữ nguyên từng thẻ <<<Pn>>>:\n\n',
       );
       for (final idx in badIndices) {
         retryPrompt.writeln('<<<P$idx>>> ${raw.paragraphs[idx]}');
@@ -230,9 +243,17 @@ class AiTranslator {
           if (idx >= 0 &&
               idx < outParagraphs.length &&
               text.trim().isNotEmpty) {
-            final oldCjk = CjkUtils.stats(outParagraphs[idx]).cjk;
+            final oldOut = outParagraphs[idx].trim();
+            final oldCjk = CjkUtils.stats(oldOut).cjk;
             final newCjk = CjkUtils.stats(text).cjk;
-            if (outParagraphs[idx].trim().isEmpty || newCjk <= oldCjk) {
+            final oldTooShort = _isSuspiciouslyShort(
+              raw.paragraphs[idx],
+              oldOut,
+            );
+            if (oldOut.isEmpty ||
+                newCjk < oldCjk ||
+                (newCjk == oldCjk &&
+                    (oldTooShort || text.trim().length >= oldOut.length))) {
               outParagraphs[idx] = text;
             }
           }
@@ -240,6 +261,33 @@ class AiTranslator {
       } catch (_) {
         // Bỏ qua lỗi mạng/API ở lượt vá phụ, kiểm tra ngưỡng chất lượng bên dưới.
       }
+    }
+
+    // Kiểm tra hậu kỳ tiêu đề nếu vẫn còn sót chữ Hán.
+    if (CjkUtils.stats(raw.title).cjk > 0 &&
+        CjkUtils.stats(translatedTitle).cjk > 0) {
+      try {
+        final titleReply = await _callModel(
+          config: config,
+          systemPrompt: systemPrompt,
+          userPrompt:
+              'Hãy dịch đầy đủ tiêu đề chương sau sang tiếng Việt, không để sót chữ Hán:\n<<<TITLE>>> ${raw.title}',
+          timeout: const Duration(seconds: 35),
+        );
+        final parsedTitle = _parseBatchResponse(
+          titleReply,
+          expectTitle: true,
+          expectedIndices: const [],
+          fallbackParagraphs: const [],
+          fallbackTitle: translatedTitle,
+        );
+        if (parsedTitle.title != null &&
+            parsedTitle.title!.trim().isNotEmpty &&
+            CjkUtils.stats(parsedTitle.title!).cjk <
+                CjkUtils.stats(translatedTitle).cjk) {
+          translatedTitle = parsedTitle.title!.trim();
+        }
+      } catch (_) {}
     }
 
     var chineseParaCount = 0;
@@ -268,6 +316,13 @@ class AiTranslator {
     );
   }
 
+  static bool _isSuspiciouslyShort(String rawPara, String outPara) {
+    final srcCjk = CjkUtils.stats(rawPara).cjk;
+    // Tiếng Việt thường dài hơn số chữ Hán (khoảng 3–5 ký tự/chữ Hán).
+    // Chỉ gắn cờ khi đoạn nguồn dài (>= 35 chữ Hán) mà bản dịch bị rút gọn quá mức (< 12 ký tự).
+    return srcCjk >= 35 && outPara.length < 12;
+  }
+
   static List<int> _findBadParagraphIndices(
     List<String> rawParagraphs,
     List<String> outParagraphs,
@@ -276,18 +331,51 @@ class AiTranslator {
     for (var i = 0; i < rawParagraphs.length; i++) {
       if (CjkUtils.stats(rawParagraphs[i]).cjk == 0) continue;
       final out = outParagraphs[i].trim();
-      if (out.isEmpty || CjkUtils.stats(out).cjk >= 2) {
+      if (out.isEmpty ||
+          CjkUtils.stats(out).cjk >= 2 ||
+          _isSuspiciouslyShort(rawParagraphs[i], out)) {
         bad.add(i);
       }
     }
     return bad;
   }
 
+  static String _buildRetryNeighborContext(
+    List<String> rawParagraphs,
+    List<String> outParagraphs,
+    List<int> badIndices,
+  ) {
+    final badSet = badIndices.toSet();
+    final picked = <int>{};
+    final lines = <String>[];
+    var totalLen = 0;
+    for (final idx in badIndices) {
+      for (final neighbor in [idx - 1, idx + 1]) {
+        if (neighbor < 0 ||
+            neighbor >= outParagraphs.length ||
+            badSet.contains(neighbor) ||
+            !picked.add(neighbor)) {
+          continue;
+        }
+        final tr = outParagraphs[neighbor].trim();
+        if (tr.isEmpty || CjkUtils.stats(tr).cjk >= 2) continue;
+        final item = 'P$neighbor: $tr';
+        if (totalLen + item.length > 700 && lines.isNotEmpty) {
+          return lines.join('\n');
+        }
+        lines.add(item);
+        totalLen += item.length;
+        if (lines.length >= 4) return lines.join('\n');
+      }
+    }
+    return lines.join('\n');
+  }
+
   static String _normalizeContextSnippet(String? raw) {
     if (raw == null) return '';
     final t = raw.trim();
     if (t.isEmpty) return '';
-    return t.length > 500 ? t.substring(t.length - 500) : t;
+    return t.length > 900 ? t.substring(t.length - 900) : t;
   }
 
   static String _buildPrevBatchContext(
@@ -297,14 +385,14 @@ class AiTranslator {
   ) {
     final lines = <String>[];
     var totalLen = 0;
-    for (var i = prevIndices.length - 1; i >= 0 && lines.length < 3; i--) {
+    for (var i = prevIndices.length - 1; i >= 0 && lines.length < 4; i--) {
       final idx = prevIndices[i];
       if (idx < 0 || idx >= outParagraphs.length) continue;
       final translated = outParagraphs[idx].trim();
       final source = rawParagraphs[idx].trim();
       if (translated.isEmpty || CjkUtils.stats(translated).cjk >= 2) continue;
       final item = 'Gốc: $source\nDịch: $translated';
-      if (totalLen + item.length > 600 && lines.isNotEmpty) break;
+      if (totalLen + item.length > 900 && lines.isNotEmpty) break;
       lines.add(item);
       totalLen += item.length;
     }
@@ -396,7 +484,13 @@ class AiTranslator {
         bySource[g.source] = g;
       }
     }
-    return bySource.values.take(120).toList();
+    final sorted = bySource.values.toList()
+      ..sort((a, b) {
+        // Ưu tiên mục riêng của truyện trước, sau đó cụm dài hơn để tránh bị cắt nhầm.
+        if (a.isGlobal != b.isGlobal) return a.isGlobal ? 1 : -1;
+        return b.source.runes.length.compareTo(a.source.runes.length);
+      });
+    return sorted.take(120).toList();
   }
 
   static String _buildGlossaryPrompt(List<GlossaryEntry> entries) {

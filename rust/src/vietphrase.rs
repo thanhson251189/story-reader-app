@@ -125,6 +125,72 @@ static MODERN_VOCAB: Lazy<CompactPhraseDict> = Lazy::new(|| {
         ("学校", "trường học"),
         ("大学", "đại học"),
         ("高考", "thi đại học"),
+        ("地铁", "tàu điện ngầm"),
+        ("公交", "xe buýt"),
+        ("出租车", "taxi"),
+        ("打车", "bắt xe"),
+        ("机票", "vé máy bay"),
+        ("酒店", "khách sạn"),
+        ("公寓", "căn hộ"),
+        ("小区", "khu chung cư"),
+        ("超市", "siêu thị"),
+        ("咖啡", "cà phê"),
+        ("奶茶", "trà sữa"),
+        ("红包", "lì xì"),
+        ("转账", "chuyển khoản"),
+        ("银行卡", "thẻ ngân hàng"),
+        ("支付宝", "Alipay"),
+        ("朋友圈", "trang cá nhân"),
+        ("直播", "livestream"),
+        ("热搜", "top tìm kiếm"),
+        ("粉丝", "người hâm mộ"),
+        ("博主", "blogger"),
+        ("网红", "người nổi tiếng mạng"),
+        ("弹幕", "bình luận chạy"),
+        ("视频通话", "gọi video"),
+        ("语音", "tin nhắn thoại"),
+        ("群聊", "nhóm chat"),
+        ("老板娘", "bà chủ"),
+        ("同事", "đồng nghiệp"),
+        ("领导", "lãnh đạo"),
+        ("客户", "khách hàng"),
+        ("合同", "hợp đồng"),
+        ("辞职", "nghỉ việc"),
+        ("实习", "thực tập"),
+        ("简历", "hồ sơ xin việc"),
+        ("请假", "xin nghỉ phép"),
+        ("出差", "đi công tác"),
+        ("开会", "họp"),
+        ("项目", "dự án"),
+        ("警察", "cảnh sát"),
+        ("派出所", "đồn công an"),
+        ("监控", "camera giám sát"),
+        ("身份证", "căn cước công dân"),
+        ("驾照", "bằng lái xe"),
+        ("空调", "điều hòa"),
+        ("冰箱", "tủ lạnh"),
+        ("电梯", "thang máy"),
+        ("保安", "bảo vệ"),
+        ("物业", "ban quản lý"),
+        ("房东", "chủ nhà"),
+        ("室友", "bạn cùng phòng"),
+        ("闺蜜", "bạn thân"),
+        ("男朋友", "bạn trai"),
+        ("女朋友", "bạn gái"),
+        ("相亲", "xem mắt"),
+        ("分手", "chia tay"),
+        ("结婚", "kết hôn"),
+        ("离婚", "ly hôn"),
+        ("游戏", "trò chơi"),
+        ("氪金", "nạp tiền"),
+        ("挂科", "trượt môn"),
+        ("作业", "bài tập"),
+        ("考试", "kỳ thi"),
+        ("学霸", "học bá"),
+        ("班主任", "giáo viên chủ nhiệm"),
+        ("校长", "hiệu trưởng"),
+        ("宿舍", "ký túc xá"),
+        ("食堂", "căng tin"),
     ])
 });
 
@@ -641,6 +707,9 @@ fn match_grammar(
     if let Some(hit) = match_pair_conjunction(dict, chars, pos, opts, &sub_convert) {
         return Some(hit);
     }
+    if let Some(hit) = match_chu_le(chars, pos, &sub_convert) {
+        return Some(hit);
+    }
     if let Some(hit) = match_de_shi_hou(dict, chars, pos, opts, &sub_convert) {
         return Some(hit);
     }
@@ -658,6 +727,19 @@ fn match_grammar(
         return Some(hit);
     }
     if let Some(hit) = match_bi_comparison(
+        dict,
+        chars,
+        pos,
+        story_names,
+        global_names,
+        max_story_len,
+        max_global_len,
+        opts,
+        &sub_convert,
+    ) {
+        return Some(hit);
+    }
+    if let Some(hit) = match_preposition_verb(
         dict,
         chars,
         pos,
@@ -716,6 +798,12 @@ where
         ("哪怕", "也", "cho dù ", ", cũng ", 12),
         ("就算", "也", "cho dù ", ", cũng ", 12),
         ("即使", "也", "cho dù ", ", cũng ", 12),
+        ("如果", "就", "nếu ", ", thì ", 12),
+        ("若是", "就", "nếu ", ", thì ", 12),
+        ("一旦", "就", "một khi ", ", thì ", 12),
+        ("连", "都", "ngay cả ", " cũng ", 8),
+        ("连", "也", "ngay cả ", " cũng ", 8),
+        ("从", "到", "từ ", " đến ", 8),
         ("越", "越", "càng ", " càng ", 4),
     ];
 
@@ -724,7 +812,7 @@ where
         if !matches_chars(chars, pos, &k1_chars) {
             continue;
         }
-        if k1 == "越" && match_phrase(dict, chars, pos, opts.pronoun_profile).is_some() {
+        if k1_chars.len() == 1 && match_phrase(dict, chars, pos, opts.pronoun_profile).is_some() {
             continue;
         }
         let x_start = pos + k1_chars.len();
@@ -767,6 +855,38 @@ where
             let x_out = sub_convert(x_start, x_end);
             let y_out = sub_convert(y_start, y_end);
             return Some((format!("{p1}{x_out}{p2}{y_out}"), y_end - pos));
+        }
+    }
+    None
+}
+
+fn match_chu_le<F>(chars: &[char], pos: usize, sub_convert: &F) -> Option<(String, usize)>
+where
+    F: Fn(usize, usize) -> String,
+{
+    if !matches_chars(chars, pos, &['除', '了']) {
+        return None;
+    }
+    let x_start = pos + 2;
+    if chars.len() < 2 {
+        return None;
+    }
+    let limit = chars.len() - 2;
+    if x_start + 1 > limit {
+        return None;
+    }
+    let max_end = (x_start + 10).min(limit);
+    for k in (x_start + 1)..=max_end {
+        let prev = chars[k - 1];
+        if !is_cjk_char(prev) || is_clause_stop_char(prev) {
+            break;
+        }
+        if matches_chars(chars, k, &['之', '外']) || matches_chars(chars, k, &['以', '外']) {
+            let inner = sub_convert(x_start, k).trim().to_string();
+            if inner.is_empty() {
+                return None;
+            }
+            return Some((format!("ngoài {inner} ra"), k + 2 - pos));
         }
     }
     None
@@ -949,13 +1069,17 @@ where
 
     let u1 = obj_unit_len(o_start);
     let mut o_end = o_start + u1;
-    if o_end + 1 < chars.len() && chars[o_end] == '的' && is_cjk_char(chars[o_end + 1]) {
-        let u2 = obj_unit_len(o_end + 1);
-        if u1 + 1 + u2 <= 8 {
-            o_end = o_end + 1 + u2;
+    for _ in 0..2 {
+        if o_end + 1 < chars.len() && chars[o_end] == '的' && is_cjk_char(chars[o_end + 1]) {
+            let next_unit = obj_unit_len(o_end + 1);
+            if (o_end + 1 + next_unit) - o_start <= 10 {
+                o_end = o_end + 1 + next_unit;
+                continue;
+            }
         }
+        break;
     }
-    if o_end - o_start > 8 || o_end >= chars.len() {
+    if o_end - o_start > 10 || o_end >= chars.len() {
         return None;
     }
 
@@ -1127,6 +1251,87 @@ where
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn match_preposition_verb<F>(
+    dict: &DictStore,
+    chars: &[char],
+    pos: usize,
+    story_names: &HashMap<String, String>,
+    global_names: &HashMap<String, String>,
+    max_story_len: usize,
+    max_global_len: usize,
+    opts: &TranslateOptions,
+    sub_convert: &F,
+) -> Option<(String, usize)>
+where
+    F: Fn(usize, usize) -> String,
+{
+    let prep = match chars[pos] {
+        '对' => "với",
+        '向' | '朝' => "về phía",
+        _ => return None,
+    };
+    if match_phrase(dict, chars, pos, opts.pronoun_profile).is_some() {
+        return None;
+    }
+    let o_start = pos + 1;
+    if o_start >= chars.len() || !is_cjk_char(chars[o_start]) {
+        return None;
+    }
+    let ent_o = match_any_entity(
+        dict,
+        chars,
+        o_start,
+        story_names,
+        global_names,
+        max_story_len,
+        max_global_len,
+        opts.pronoun_profile,
+    );
+    let phr_o = match_phrase(dict, chars, o_start, opts.pronoun_profile);
+    let o_len = match (ent_o, phr_o) {
+        (Some(e), Some(p)) if e.1 >= p.1 => e.1,
+        (Some(e), None) => e.1,
+        (_, Some(p)) => p.1,
+        (None, None) => return None,
+    };
+    if !(1..=5).contains(&o_len) {
+        return None;
+    }
+    let v_start = o_start + o_len;
+    if v_start >= chars.len() || !is_cjk_char(chars[v_start]) {
+        return None;
+    }
+    let (_, v_len) = match_phrase(dict, chars, v_start, opts.pronoun_profile)?;
+    if !(2..=4).contains(&v_len) {
+        return None;
+    }
+    let ent_v = match_any_entity(
+        dict,
+        chars,
+        v_start,
+        story_names,
+        global_names,
+        max_story_len,
+        max_global_len,
+        opts.pronoun_profile,
+    );
+    if ent_v.is_some_and(|e| e.1 >= v_len) {
+        return None;
+    }
+
+    let mut v_end = v_start + v_len;
+    if opts.filter_particles && v_end < chars.len() && matches!(chars[v_end], '了' | '着') {
+        v_end += 1;
+    }
+    let o_out = sub_convert(o_start, o_start + o_len).trim().to_string();
+    let v_out = sub_convert(v_start, v_start + v_len).trim().to_string();
+    if o_out.is_empty() || v_out.is_empty() {
+        return None;
+    }
+    Some((format!("{v_out} {prep} {o_out}"), v_end - pos))
+}
+
 fn join_tokens(tokens: Vec<String>, invert_de: bool) -> String {
     let mut work = tokens;
     if invert_de {
@@ -1229,8 +1434,11 @@ fn find_phrase_range_left(work: &[String], de_idx: usize) -> Option<(usize, usiz
         return None;
     }
     let mut start = end;
-    if end > 0 {
-        let mut prev = end - 1;
+    for _ in 0..2 {
+        if start == 0 {
+            break;
+        }
+        let mut prev = start - 1;
         let mut found_prev = true;
         while work[prev].trim().is_empty() {
             if prev == 0 {
@@ -1244,6 +1452,8 @@ fn find_phrase_range_left(work: &[String], de_idx: usize) -> Option<(usize, usiz
             && DE_LEFT_MODIFIERS.contains(work[prev].trim().to_lowercase().as_str())
         {
             start = prev;
+        } else {
+            break;
         }
     }
     Some((start, end))

@@ -659,5 +659,97 @@ void main() {
       expect(out.paragraphs[0], 'Hàn Lập bước vào tu tiên');
       expect(out.paragraphs[1], 'Đạo hữu tu tiên');
     });
+
+    test('Glossary hậu kỳ thay đúng khi ONNX dịch nghĩa đen theo VietPhrase/Core và vá đoạn bị cắt quá ngắn', () async {
+      final tmpDir = Directory.systemTemp.createTempSync('local_mt_gloss_');
+      addTearDown(() {
+        if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+      });
+
+      final dir = Directory(p.join(tmpDir.path, 'local_mt', 'moxhi30'));
+      await dir.create(recursive: true);
+      for (final spec in LocalMtPack.moxhi30.files) {
+        final file = File(p.join(dir.path, spec.localName));
+        if (spec.localName == 'tokenizer.json') {
+          final vocab = <String, int>{
+            '<pad>': 0,
+            '<s>': 1,
+            '</s>': 2,
+            '<unk>': 3,
+            '\u2581': 4,
+            '林': 5,
+            '风': 6,
+            '走': 7,
+            '进': 8,
+            '\u2581林': 9,
+            '\u2581rừng': 10,
+            '\u2581gió': 11,
+            '\u2581bước': 12,
+            '\u2581vào': 13,
+            '\u2581ok': 14,
+            '修': 15,
+            '仙': 16,
+            '\u2581修': 17,
+          };
+          for (var i = 18; i < 60000; i++) {
+            vocab['t_$i'] = i;
+          }
+          await file.writeAsString(
+            jsonEncode({
+              'model': {'type': 'BPE', 'vocab': vocab, 'merges': []},
+            }),
+          );
+        } else {
+          await file.writeAsBytes(Uint8List(spec.minBytes + 8));
+        }
+      }
+
+      final manager = LocalMtManager(baseDirOverride: tmpDir.path);
+      final tok = BpeTokenizer.fromHuggingFaceJson(
+        await File(p.join(dir.path, 'tokenizer.json')).readAsString(),
+      );
+      final seqLiteral = tok.encode('林风走进');
+      final longSource = '修仙修仙修仙修仙修仙修仙修仙'; // 14 chữ Hán
+      final seqTooShort = tok.encode(longSource);
+
+      final backend = _FakeLocalMtBackend(
+        (_) => {
+          // Model dịch nghĩa đen "rừng gió bước vào" thay vì tên riêng "Lâm Phong".
+          seqLiteral: [10, 11, 12, 13, 2],
+          // Model bị cắt cụt còn đúng "ok" cho nguồn 14 chữ Hán -> phải fallback Convert.
+          seqTooShort: [14, 2],
+        },
+      );
+
+      final fallback = VietPhraseEngine(
+        DictManager(
+          phienAmOverride: const {
+            '林': 'lâm',
+            '风': 'phong',
+            '修': 'tu',
+            '仙': 'tiên',
+          },
+          vietPhraseOverride: CompactPhraseDict.fromMap({
+            '林风': 'rừng gió',
+            '修仙': 'tu tiên',
+          }),
+        ),
+      );
+
+      final translator = LocalMtTranslator(manager: manager, backend: backend);
+      final out = await translator.translateChapter(
+        ChapterContent(
+          url: 'https://cn.test/1',
+          title: '第1章',
+          paragraphs: ['林风走进', longSource],
+        ),
+        pack: LocalMtPack.moxhi30,
+        glossary: const [GlossaryEntry(source: '林风', target: 'Lâm Phong')],
+        fallbackConverter: fallback,
+      );
+
+      expect(out.paragraphs[0], 'Lâm Phong bước vào');
+      expect(out.paragraphs[1], contains('Tu tiên'));
+    });
   });
 }
