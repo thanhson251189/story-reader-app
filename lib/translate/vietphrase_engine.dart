@@ -3,6 +3,7 @@ import 'cjk_utils.dart';
 import 'compact_phrase_dict.dart';
 import 'dict_manager.dart';
 import 'glossary.dart';
+import 't2s.dart';
 
 /// Hồ sơ xưng hô và từ vựng Convert Offline theo thể loại truyện.
 enum PronounProfile { classic, modern, off }
@@ -335,7 +336,8 @@ class VietPhraseEngine {
     required int grammarDepth,
   }) {
     if (input.isEmpty) return input;
-    var text = input;
+    // Chuyển Phồn thể -> Giản thể ở lượt ngoài cùng để khớp đầy đủ từ điển VietPhrase & Luật Nhân.
+    var text = grammarDepth == 0 ? TradToSimp.convert(input) : input;
     if (normalizeHeading) {
       text = CjkUtils.normalizeChapterHeading(text);
     }
@@ -1153,10 +1155,17 @@ class VietPhraseEngine {
     final storyNames = <String, String>{};
     final globalNames = <String, String>{};
     for (final g in glossary) {
+      final simpKey = TradToSimp.convert(g.source);
       if (g.isGlobal) {
         globalNames[g.source] = g.target;
+        if (simpKey != g.source) {
+          globalNames.putIfAbsent(simpKey, () => g.target);
+        }
       } else {
         storyNames[g.source] = g.target;
+        if (simpKey != g.source) {
+          storyNames.putIfAbsent(simpKey, () => g.target);
+        }
       }
     }
 

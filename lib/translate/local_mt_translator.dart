@@ -8,6 +8,7 @@ import '../core/models.dart';
 import 'cjk_utils.dart';
 import 'glossary.dart';
 import 'local_mt_models.dart';
+import 't2s.dart';
 import 'translate_backend.dart';
 import 'vietphrase_engine.dart';
 
@@ -117,18 +118,27 @@ class LocalMtTranslator {
     final globalNames = <String, String>{};
     for (final g in glossary) {
       if (g.source.isEmpty || g.target.isEmpty) continue;
+      final simpKey = TradToSimp.convert(g.source);
       if (g.isGlobal) {
         globalNames[g.source] = g.target;
+        if (simpKey != g.source) {
+          globalNames.putIfAbsent(simpKey, () => g.target);
+        }
       } else {
         storyNames[g.source] = g.target;
+        if (simpKey != g.source) {
+          storyNames.putIfAbsent(simpKey, () => g.target);
+        }
       }
     }
 
+    // Chuyển Phồn thể -> Giản thể trước khi đưa vào MarianMT (vocab Moxhi/Hachimi là Giản thể).
+    final simpTitle = TradToSimp.convert(raw.title);
     // Tách riêng phần tiêu đề chương (`第123章 ...` -> `Chương 123: ...`).
-    final normalizedHeading = CjkUtils.normalizeChapterHeading(raw.title);
+    final normalizedHeading = CjkUtils.normalizeChapterHeading(simpTitle);
     String? headingPrefix;
-    var rawTitleBody = raw.title;
-    if (normalizedHeading != raw.title) {
+    var rawTitleBody = simpTitle;
+    if (normalizedHeading != simpTitle) {
       final colon = normalizedHeading.indexOf(':');
       if (colon > 0) {
         headingPrefix = normalizedHeading.substring(0, colon).trim();
@@ -156,7 +166,7 @@ class LocalMtTranslator {
         paraRanges.add((start: -1, count: 0));
         continue;
       }
-      final chunks = splitForModel(pText);
+      final chunks = splitForModel(TradToSimp.convert(pText));
       final start = allChunks.length;
       allChunks.addAll(chunks);
       paraRanges.add((start: start, count: chunks.length));

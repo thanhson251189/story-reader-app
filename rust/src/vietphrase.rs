@@ -5,6 +5,7 @@ use once_cell::sync::Lazy;
 use crate::cjk::{cjk_stats, is_cjk_char, normalize_chapter_heading, normalize_punctuation};
 use crate::dict::CompactPhraseDict;
 use crate::luat_nhan::LuatNhanEngine;
+use crate::t2s::trad_to_simp;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PronounProfile {
@@ -343,10 +344,15 @@ fn convert_text_inner(
     if input.is_empty() {
         return String::new();
     }
-    let text = if normalize_heading {
-        normalize_chapter_heading(input)
+    let simp_input = if grammar_depth == 0 {
+        trad_to_simp(input)
     } else {
-        input.to_string()
+        std::borrow::Cow::Borrowed(input)
+    };
+    let text = if normalize_heading {
+        normalize_chapter_heading(&simp_input)
+    } else {
+        simp_input.into_owned()
     };
     if cjk_stats(&text).0 == 0 {
         return if capitalize {

@@ -16,6 +16,7 @@ import 'package:story_reader/translate/dict_manager.dart';
 import 'package:story_reader/translate/glossary.dart';
 import 'package:story_reader/translate/local_mt_models.dart';
 import 'package:story_reader/translate/local_mt_translator.dart';
+import 'package:story_reader/translate/t2s.dart';
 import 'package:story_reader/translate/translation_service.dart';
 import 'package:story_reader/translate/vietphrase_engine.dart';
 
@@ -750,6 +751,51 @@ void main() {
 
       expect(out.paragraphs[0], 'Lâm Phong bước vào');
       expect(out.paragraphs[1], contains('Tu tiên'));
+    });
+
+    test('chuyển Phồn thể -> Giản thể trước khi encode ONNX và nhận diện MoxhiMT-30 FP16', () async {
+      // Kiểm tra trực tiếp câu Phồn thể thực tế từ truyện.
+      expect(
+        TradToSimp.convert('第2章 學校：張羽的時鐘聲與試卷不斷書寫'),
+        '第2章 学校：张羽的时钟声与试卷不断书写',
+      );
+      expect(TradToSimp.convert('已经简体'), '已经简体');
+
+      expect(LocalMtPack.parseId('moxhi30_fp16'), LocalMtModelId.moxhi30Fp16);
+      final moxhiFp16 = LocalMtPack.byId(LocalMtModelId.moxhi30Fp16);
+      expect(moxhiFp16.layout, 'merged');
+      expect(moxhiFp16.encoderFile, 'encoder_model_fp16.onnx');
+      expect(moxhiFp16.decoderFile, 'decoder_model_merged_fp16.onnx');
+
+      final tmpDir = Directory.systemTemp.createTempSync('local_mt_t2s_');
+      addTearDown(() {
+        if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+      });
+      await _seedFakePackFiles(tmpDir.path, LocalMtPack.moxhi30);
+
+      final manager = LocalMtManager(baseDirOverride: tmpDir.path);
+      final tok = BpeTokenizer.fromHuggingFaceJson(
+        await File(p.join(tmpDir.path, 'local_mt', 'moxhi30', 'tokenizer.json'))
+            .readAsString(),
+      );
+      // Nguồn là chữ Phồn thể `學校` nhưng backend chỉ nhận token Giản thể `学校`.
+      final seqSimp = tok.encode('学校');
+      final backend = _FakeLocalMtBackend(
+        (_) => {
+          seqSimp: [11, 10, 2],
+        },
+      );
+      final translator = LocalMtTranslator(manager: manager, backend: backend);
+      final out = await translator.translateChapter(
+        ChapterContent(
+          url: 'https://cn.test/t2s/1',
+          title: '第1章 學校',
+          paragraphs: const ['學校'],
+        ),
+        pack: LocalMtPack.moxhi30,
+      );
+      expect(out.title, 'Chương 1: Tu tiên');
+      expect(out.paragraphs, ['Tu tiên']);
     });
   });
 }

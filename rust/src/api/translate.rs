@@ -8,6 +8,7 @@ use once_cell::sync::Lazy;
 use crate::bpe::BpeTokenizer;
 use crate::dict::{CompactPhraseDict, decode_gzip_utf8, parse_key_val_map};
 use crate::luat_nhan::LuatNhanEngine;
+use crate::t2s::trad_to_simp;
 use crate::vietphrase::{DictStore, PronounProfile, TranslateOptions, convert_text};
 
 static DICT_STORE: Lazy<RwLock<DictStore>> = Lazy::new(|| RwLock::new(DictStore::default()));
@@ -201,9 +202,20 @@ pub fn translate_chapter(
     let mut story_names = HashMap::new();
     let mut global_names = HashMap::new();
     for g in glossary {
+        let simp_key = trad_to_simp(&g.source).into_owned();
         if g.is_global {
+            if simp_key != g.source {
+                global_names
+                    .entry(simp_key)
+                    .or_insert_with(|| g.target.clone());
+            }
             global_names.insert(g.source, g.target);
         } else {
+            if simp_key != g.source {
+                story_names
+                    .entry(simp_key)
+                    .or_insert_with(|| g.target.clone());
+            }
             story_names.insert(g.source, g.target);
         }
     }

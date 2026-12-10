@@ -4,7 +4,10 @@ import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import ai.onnxruntime.TensorInfo
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
 import java.util.concurrent.Executors
@@ -456,11 +459,18 @@ class OnnxMtEngine {
                     name == "encoder_attention_mask" -> inputs[name] = maskTensor
                     !isSplit && name == "use_cache_branch" -> inputs[name] = useCacheFalse!!
                     !isSplit && name.startsWith("past_key_values.") -> {
-                        val empty = OnnxTensor.createTensor(
-                            env,
-                            FloatBuffer.allocate(0),
-                            longArrayOf(1L, numHeads.toLong(), 0L, headDim.toLong()),
-                        )
+                        val expectedType = (decSess.inputInfo[name]?.info as? TensorInfo)?.type
+                        val shape = longArrayOf(1L, numHeads.toLong(), 0L, headDim.toLong())
+                        val empty = if (expectedType == OnnxJavaType.FLOAT16 || expectedType == OnnxJavaType.BFLOAT16) {
+                            OnnxTensor.createTensor(
+                                env,
+                                ByteBuffer.allocateDirect(0).order(ByteOrder.nativeOrder()),
+                                shape,
+                                expectedType,
+                            )
+                        } else {
+                            OnnxTensor.createTensor(env, FloatBuffer.allocate(0), shape)
+                        }
                         dummyPast.add(empty)
                         inputs[name] = empty
                     }

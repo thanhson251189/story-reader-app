@@ -511,6 +511,12 @@ void main() {
         eng.convertText('我坐地铁去酒店喝奶茶', pronounProfile: PronounProfile.modern),
         contains('trà sữa'),
       );
+      // Chuyển Phồn thể -> Giản thể trước khi khớp từ điển VietPhrase & Glossary.
+      expect(
+        eng.convertText('他對韓立微笑了', storyNames: const {'韩立': 'Hàn Lập'}),
+        'Hắn mỉm cười với Hàn Lập',
+      );
+      expect(eng.convertText('連失敗都害怕'), 'Ngay cả thất bại cũng sợ hãi');
     });
   });
 }
