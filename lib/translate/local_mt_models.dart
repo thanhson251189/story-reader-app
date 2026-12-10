@@ -4,7 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-enum LocalMtModelId { moxhi30, moxhi30Fp16, hachimi60qt, hachimi60qtFp16 }
+enum LocalMtModelId { moxhi30, moxhi30Fp32, hachimi60qt, hachimi60qtFp16 }
 
 class LocalMtFileSpec {
   final String remoteUrl;
@@ -59,7 +59,7 @@ class LocalMtPack {
   });
 
   static LocalMtModelId parseId(String? raw) => switch (raw) {
-    'moxhi30_fp16' => LocalMtModelId.moxhi30Fp16,
+    'moxhi30_fp32' || 'moxhi30_fp16' => LocalMtModelId.moxhi30Fp32,
     'hachimi60qt' => LocalMtModelId.hachimi60qt,
     'hachimi60qt_fp16' => LocalMtModelId.hachimi60qtFp16,
     _ => LocalMtModelId.moxhi30,
@@ -67,14 +67,14 @@ class LocalMtPack {
 
   static String idKey(LocalMtModelId id) => switch (id) {
     LocalMtModelId.moxhi30 => 'moxhi30',
-    LocalMtModelId.moxhi30Fp16 => 'moxhi30_fp16',
+    LocalMtModelId.moxhi30Fp32 => 'moxhi30_fp32',
     LocalMtModelId.hachimi60qt => 'hachimi60qt',
     LocalMtModelId.hachimi60qtFp16 => 'hachimi60qt_fp16',
   };
 
   static LocalMtPack byId(LocalMtModelId id) => switch (id) {
     LocalMtModelId.moxhi30 => moxhi30,
-    LocalMtModelId.moxhi30Fp16 => moxhi30Fp16,
+    LocalMtModelId.moxhi30Fp32 => moxhi30Fp32,
     LocalMtModelId.hachimi60qt => hachimi60qt,
     LocalMtModelId.hachimi60qtFp16 => hachimi60qtFp16,
   };
@@ -122,17 +122,19 @@ class LocalMtPack {
     ],
   );
 
-  static const moxhi30Fp16 = LocalMtPack(
-    modelId: LocalMtModelId.moxhi30Fp16,
-    id: 'moxhi30_fp16',
-    title: 'MoxhiMT-30 FP16 (Chuẩn như bản Web)',
-    shortName: 'MoxhiMT-30 FP16',
-    description: 'Bản không nén FP16 giống web Mặc Hi, câu chữ mượt và sát nghĩa hơn bản INT8 (cần RAM ≥ 4GB)',
+  // Dùng bản FP32 gốc thay vì file fp16 (file fp16 của DanVP/MoxhiMT-30-onnx được export
+  // riêng cho WebGPU và lỗi Cast float16/float trên ONNX Runtime Android CPU).
+  static const moxhi30Fp32 = LocalMtPack(
+    modelId: LocalMtModelId.moxhi30Fp32,
+    id: 'moxhi30_fp32',
+    title: 'MoxhiMT-30 Gốc (FP32 · Chuẩn như bản Web)',
+    shortName: 'MoxhiMT-30 FP32',
+    description: 'Trọng số gốc không nén FP32, tương thích 100% Android CPU, mượt và sát nghĩa nhất (cần RAM ≥ 4GB)',
     attribution: 'DanVP · CC-BY-NC-4.0',
-    sizeLabel: '~114 MB',
+    sizeLabel: '~224 MB',
     layout: 'merged',
-    encoderFile: 'encoder_model_fp16.onnx',
-    decoderFile: 'decoder_model_merged_fp16.onnx',
+    encoderFile: 'encoder_model.onnx',
+    decoderFile: 'decoder_model_merged.onnx',
     decoderPastFile: null,
     decoderLayers: 2,
     numHeads: 8,
@@ -151,14 +153,14 @@ class LocalMtPack {
         minBytes: 500000,
       ),
       LocalMtFileSpec(
-        remoteUrl: 'https://huggingface.co/DanVP/MoxhiMT-30-onnx/resolve/main/onnx/encoder_model_fp16.onnx',
-        localName: 'encoder_model_fp16.onnx',
-        minBytes: 40000000,
+        remoteUrl: 'https://huggingface.co/DanVP/MoxhiMT-30-onnx/resolve/main/onnx/encoder_model.onnx',
+        localName: 'encoder_model.onnx',
+        minBytes: 80000000,
       ),
       LocalMtFileSpec(
-        remoteUrl: 'https://huggingface.co/DanVP/MoxhiMT-30-onnx/resolve/main/onnx/decoder_model_merged_fp16.onnx',
-        localName: 'decoder_model_merged_fp16.onnx',
-        minBytes: 40000000,
+        remoteUrl: 'https://huggingface.co/DanVP/MoxhiMT-30-onnx/resolve/main/onnx/decoder_model_merged.onnx',
+        localName: 'decoder_model_merged.onnx',
+        minBytes: 80000000,
       ),
     ],
   );
@@ -286,7 +288,7 @@ class LocalMtPack {
     ],
   );
 
-  static const all = [moxhi30, moxhi30Fp16, hachimi60qt, hachimi60qtFp16];
+  static const all = [moxhi30, moxhi30Fp32, hachimi60qt, hachimi60qtFp16];
 }
 
 /// Quản lý tải, kiểm tra và xoá các gói mô hình AI Dịch Offline trên thiết bị.
@@ -349,6 +351,13 @@ class LocalMtManager {
     void Function(double? progress, String status)? onProgress,
   }) async {
     final dirPath = await packDirPath(pack);
+    // Dọn thư mục moxhi30_fp16 cũ (nếu user đã tải ở v1.0.89) để không tốn ~114 MB rác.
+    if (pack.modelId == LocalMtModelId.moxhi30Fp32) {
+      final legacyDir = Directory(p.join(p.dirname(dirPath), 'moxhi30_fp16'));
+      if (await legacyDir.exists()) {
+        await legacyDir.delete(recursive: true).catchError((_) => legacyDir);
+      }
+    }
     final dir = Directory(dirPath);
     await dir.create(recursive: true);
 

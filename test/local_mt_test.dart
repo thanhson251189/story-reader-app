@@ -761,11 +761,12 @@ void main() {
       );
       expect(TradToSimp.convert('已经简体'), '已经简体');
 
-      expect(LocalMtPack.parseId('moxhi30_fp16'), LocalMtModelId.moxhi30Fp16);
-      final moxhiFp16 = LocalMtPack.byId(LocalMtModelId.moxhi30Fp16);
-      expect(moxhiFp16.layout, 'merged');
-      expect(moxhiFp16.encoderFile, 'encoder_model_fp16.onnx');
-      expect(moxhiFp16.decoderFile, 'decoder_model_merged_fp16.onnx');
+      expect(LocalMtPack.parseId('moxhi30_fp32'), LocalMtModelId.moxhi30Fp32);
+      expect(LocalMtPack.parseId('moxhi30_fp16'), LocalMtModelId.moxhi30Fp32);
+      final moxhiFp32 = LocalMtPack.byId(LocalMtModelId.moxhi30Fp32);
+      expect(moxhiFp32.layout, 'merged');
+      expect(moxhiFp32.encoderFile, 'encoder_model.onnx');
+      expect(moxhiFp32.decoderFile, 'decoder_model_merged.onnx');
 
       final tmpDir = Directory.systemTemp.createTempSync('local_mt_t2s_');
       addTearDown(() {
